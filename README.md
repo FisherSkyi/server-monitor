@@ -1,29 +1,33 @@
+<p align="center"><img src="static/logo.svg" width="88" alt="Server Monitor logo"></p>
+
 # Server Monitor
 
-在本机跑的监控面板：通过 SSH 读 Linux 服务器和集群，通过 HTTP 检查网站。只用 Python 标准库和系统自带的 `ssh`。
+**English** | [简体中文](README.zh-CN.md)
+
+A monitoring dashboard that runs on your own computer: it reads Linux servers and clusters over SSH and checks websites over HTTP. It uses only the Python standard library and the system's own `ssh`.
 
 ```bash
 python3 server.py
 ```
 
-然后打开 http://127.0.0.1:8765 。面板只监听本机，别的机器访问不到。
+Then open http://127.0.0.1:8765. The dashboard listens on this computer only; other machines cannot reach it.
 
-## 模版
+## Templates
 
-每个被监控的对象都由一个模版生成。模版是 `templates/` 下的一个 JSON 文件，文件名就是模版名。
+Everything you monitor is built from a template. A template is a JSON file in `templates/`, and the file name is the template's name.
 
-| 模版 | 适用于 | 显示什么 |
+| Template | For | Shows |
 |---|---|---|
-| `ssh` | 直接登录的单台 Linux 机器 | CPU、内存、负载、网络、磁盘、本机 GPU、占用最高的进程 |
-| `slurm` | Slurm 集群的 login node | 你的作业（含排队时长）、最近结束的作业、新作业的预计等待时间、全集群各型号卡的空闲情况；每小时在你的作业里读一次卡的真实利用率；login node 自身指标折叠 |
-| `pbs` | PBS Professional / OpenPBS 的 login node | 你的作业（`qstat`）、最近结束的作业、全集群 GPU 空闲情况（`pbsnodes`）；login node 自身指标折叠 |
-| `website` | 博客等静态网站 | 是否在线、响应时间、TLS 证书还剩几天、RSS/Atom 里最新一篇文章的日期 |
+| `ssh` | One Linux machine you log in to directly | CPU, memory, load, network, disks, its GPUs and whose programs are on each card, the busiest processes, and tokens per second of your own vLLM servers |
+| `slurm` | The login node of a Slurm cluster | Your jobs (with how long they queued), recently finished jobs, the expected wait for a new job, and free cards by type across the cluster; reads your cards' real utilisation inside your jobs once an hour; the login node's own stats are folded away |
+| `pbs` | The login node of a PBS Professional / OpenPBS cluster | Your jobs (`qstat`), recently finished jobs, and free GPUs across the cluster (`pbsnodes`); the login node's own stats are folded away |
+| `website` | A static site such as a blog | Whether it is up, response time, days left on the TLS certificate, and the date of the newest post in its RSS/Atom feed |
 
-## 添加
+## Adding something to monitor
 
-**在页面上**：右上角选模版，输入目标（SSH 别名或 `user@host`；网站填网址），回车。
+**On the page:** pick a template at the top right, type the target (an SSH alias or `user@host`; a web address for a site) and press Enter.
 
-**改配置文件**：编辑 `config.json`，然后重启监控。这个文件是你自己的服务器列表，不进版本库；第一次可以从 `config.example.json` 复制一份，或者直接在页面上添加，它会自动生成。
+**In the config file:** edit `config.json`, then restart the monitor. This file is your own list of servers and is kept out of the repository. Start from a copy of `config.example.json`, or just add something on the page and the file is created for you.
 
 ```json
 {
@@ -36,83 +40,83 @@ python3 server.py
 }
 ```
 
-- `name`：卡片标题，不能重复。同一台机器可以用不同名字、不同模版加两次。
-- `target`：SSH 模版填 `ssh` 后面跟的那个名字；网站模版填网址。
-- `options`：可选，只写想覆盖的项，其余沿用模版。
+- `name`: the card's title; it must be unique. The same machine can be added twice under different names and templates.
+- `target`: for SSH templates, whatever you would type after `ssh`; for the website template, the address.
+- `options`: optional. List only what you want to override; the rest comes from the template.
 
-参数的优先级是：`config.json` 里这台的 `options` > 模版的 `options` > 内置默认值。
+Options are resolved in this order: the server's own `options` in `config.json`, then the template's `options`, then the built-in defaults.
 
-## 自己做模版
+## Writing your own template
 
-复制一个现有文件改名即可，比如 `templates/slurm.json` → `templates/slurm-slow.json`，改里面的 `label` 和 `options`。新模版不用重启就会出现在页面的下拉框里；已经在跑的服务器要重启监控才会用上改过的参数。
+Copy an existing file under a new name, for example `templates/slurm.json` to `templates/slurm-slow.json`, and change its `label` and `options`. A new template appears in the page's menu without a restart; servers that are already running pick up changed options when the monitor restarts.
 
 ```json
 {
-  "label": "下拉框里显示的名字",
-  "description": "选中时显示的一句说明",
+  "label": "Name shown in the menu",
+  "description": "One sentence shown when it is selected",
   "kind": "ssh",
-  "target": "输入框的提示文字",
+  "target": "Hint text for the input box",
   "order": 25,
   "options": { "scheduler": "slurm", "scheduler_every": 300, "gpu_check_every": 0 }
 }
 ```
 
-`kind` 只能是 `ssh` 或 `http`，它决定下面哪一组参数可用。JSON 写错或 `kind` 不对时，页面顶部会提示是哪个文件。
+`kind` must be `ssh` or `http`, and decides which of the two option sets below applies. When a file is not valid JSON or its `kind` is wrong, the page says which file at the top.
 
-### `kind: "ssh"` 的参数
+### Options for `kind: "ssh"`
 
-| 参数 | 默认 | 含义 |
+| Option | Default | Meaning |
 |---|---|---|
-| `interval` | 5 | 每隔几秒读一次机器自身的指标（最小 2） |
-| `fallback_target` | `""` | 备用的 SSH 别名：`target` 连不上时改用它，比如不在服务器所在网络时走跳板机的那个别名。能直连时会自动切回去 |
-| `direct_retry_every` | 300 | 走备用线路期间，每隔几秒试一次直连（最小 30） |
-| `scheduler` | `"none"` | 调度器：`none`、`slurm`、`pbs`，或 `auto`（机器上有哪个用哪个） |
-| `scheduler_every` | 60 | 每隔几秒查一次调度器（最小 15）。login node 是共用的，别设太小 |
-| `gpu_check_every` | 3600 | 仅 Slurm：每隔几秒在你正在跑的 GPU 作业里跑一次 `nvidia-smi`；`0` 表示不自动读（页面上的按钮仍可手动读），非零时最小 300 |
-| `finished_hours` | 24 | 仅 Slurm："最近结束的作业"往回看多少小时 |
-| `queue_estimate_every` | 1800 | 仅 Slurm：每隔几秒估一次"现在提交要等多久"；`0` 表示不估，非零时最小 300 |
-| `queue_estimate_cpus` / `queue_estimate_mem_gb` | 8 / 32 | 仅 Slurm：估计时假设的作业大小（另加 1 张卡，时长取分区上限）。改成你平时提交的规格，估计才贴近你的情况 |
-| `queue_estimate_partitions` | `[]` | 仅 Slurm：只估这些分区，比如 `["gpu", "gpu-long"]`；`[]` 表示所有带 GPU 节点的分区 |
-| `queue_history_days` | 30 | 仅 Slurm：统计你自己过去多少天的作业实际排了多久（和上面的估计一起刷新）；`0` 关闭 |
-| `pbs_gpu_group` | `"queue"` | 仅 PBS：GPU 节点按节点的哪个属性分组，比如 `queue` 或 `resources_available.gpu_type`；`""` 表示不分组 |
-| `fold_node` | `null` | 是否把机器自身的指标折叠起来；`null` 表示有调度器时折叠 |
-| `processes` | 8 | "Top processes" 显示几行（1–30） |
-| `disk_warn` / `disk_critical` | 80 / 90 | 磁盘占用到百分之多少标黄、标红 |
+| `interval` | 5 | Seconds between readings of the machine's own stats (minimum 2) |
+| `fallback_target` | `""` | A second SSH alias to use when `target` does not answer, for example one that goes through a jump host when you are off the server's network. The monitor switches back by itself when the direct route works again |
+| `direct_retry_every` | 300 | While on the fallback route, seconds between checks of the direct route (minimum 30) |
+| `scheduler` | `"none"` | `none`, `slurm`, `pbs`, or `auto` (whichever the machine has) |
+| `scheduler_every` | 60 | Seconds between scheduler queries (minimum 15). Login nodes are shared, so keep this modest |
+| `gpu_check_every` | 3600 | Slurm only: seconds between `nvidia-smi` readings inside your running GPU jobs. `0` turns the automatic reading off (the button on the page still works); otherwise the minimum is 300 |
+| `finished_hours` | 24 | Slurm only: how far back "finished jobs" looks |
+| `queue_estimate_every` | 1800 | Slurm only: seconds between estimates of how long a job submitted now would wait. `0` turns it off; otherwise the minimum is 300 |
+| `queue_estimate_cpus` / `queue_estimate_mem_gb` | 8 / 32 | Slurm only: the size of the job the estimate assumes (plus one card, for the partition's full time limit). Set these to what you usually ask for, so the estimate matches your case |
+| `queue_estimate_partitions` | `[]` | Slurm only: estimate only these partitions, for example `["gpu", "gpu-long"]`. `[]` means every partition with GPU nodes |
+| `queue_history_days` | 30 | Slurm only: how many days back to measure how long your own jobs really waited (refreshed together with the estimate). `0` turns it off |
+| `pbs_gpu_group` | `"queue"` | PBS only: the node attribute GPU nodes are grouped by, such as `queue` or `resources_available.gpu_type`. `""` means one group |
+| `fold_node` | `null` | Whether the machine's own stats are folded away. `null` folds them when a scheduler is shown |
+| `processes` | 8 | Rows in "Top processes" (1 to 30) |
+| `disk_warn` / `disk_critical` | 80 / 90 | Percentage full at which a disk is flagged High and Critical |
 
-### `kind: "http"` 的参数
+### Options for `kind: "http"`
 
-| 参数 | 默认 | 含义 |
+| Option | Default | Meaning |
 |---|---|---|
-| `interval` | 60 | 每隔几秒检查一次（最小 10） |
-| `paths` | `["/"]` | 要检查的页面，最多 10 个；第一个决定在线还是掉线 |
-| `expect_status` | 200 | 算作正常的状态码 |
-| `expect_text` | `""` | 第一个页面里必须出现的文字；留空不检查 |
-| `timeout` | 10 | 多少秒没响应算失败（2–30） |
-| `slow_ms` | 2000 | 响应超过多少毫秒标为慢 |
-| `cert_warn_days` | 14 | 证书剩余天数少于这个值时提醒 |
-| `feed` | `"auto"` | 用来找"最新文章"的 RSS/Atom：`auto` 从首页的 `<link rel="alternate">` 自动发现，`""` 关闭，或写路径如 `/index.xml` |
+| `interval` | 60 | Seconds between checks (minimum 10) |
+| `paths` | `["/"]` | Pages to fetch, at most 10. The first one decides Online or Down |
+| `expect_status` | 200 | The status code that counts as healthy |
+| `expect_text` | `""` | Text that must appear on the first page. Empty means no check |
+| `timeout` | 10 | Seconds without an answer before a request counts as failed (2 to 30) |
+| `slow_ms` | 2000 | Responses slower than this many milliseconds are flagged Slow |
+| `cert_warn_days` | 14 | Flag the certificate when it has fewer days left than this |
+| `feed` | `"auto"` | The RSS/Atom feed used for "latest post": `auto` finds it from the home page's `<link rel="alternate">`, `""` turns it off, or give a path such as `/index.xml` |
 
-## 各模版的前提和限制
+## What each part needs, and its limits
 
-- **模型服务（vLLM）的 tok/s**：SSH 类模版会自动发现你这个账号在机器上跑的 vLLM 服务（看进程里的 `vllm serve … --port N`），每次刷新读一次它在 `localhost:N/metrics` 上的计数器，不向模型发请求。卡片上显示：所有请求合计的生成速度、单个请求的速度、正在跑和排队的请求数、KV 缓存占用和前缀缓存命中率。只看得到你自己账号的服务；集群上跑在计算节点里的服务从 login node 看不到。
+- **Tokens per second of model servers (vLLM):** SSH templates find the vLLM servers your account runs on the machine (processes like `vllm serve … --port N`) and read each one's counters at `localhost:N/metrics` on every refresh. No request is sent to the model. The card shows the generation speed of all requests together, the speed of a single request, requests running and waiting, how full the KV cache is, and the prefix-cache hit rate. Only your own account's servers are seen, and a server running inside a cluster's compute node cannot be seen from the login node.
 
-- **备用线路（跳板机）**：在 `config.json` 里给某一台加 `"options": {"fallback_target": "别名"}`。直连没有应答时监控改走这个别名，卡片标题旁会出现 `via 别名`；之后每 5 分钟试一次直连，通了就切回来。如果跳板机除了密钥还要密码，监控不会替你输入：卡片会提示你在终端里跑一次 `ssh -fN 别名` 登录，之后监控复用这条连接（前提是该别名在 `~/.ssh/config` 里配了 `ControlMaster` / `ControlPath` / `ControlPersist`）。
+- **Fallback route (jump host):** give a server `"options": {"fallback_target": "alias"}` in `config.json`. When the direct route does not answer, the monitor uses that alias instead and the card's title line shows `via alias`. It checks the direct route every 5 minutes and switches back when it works. If the jump host wants a password as well as a key, the monitor does not type it and does not keep trying: the card asks you to run `ssh -fN alias` once in a terminal, and the monitor then reuses that connection. This needs `ControlMaster`, `ControlPath` and `ControlPersist` set for the alias in `~/.ssh/config`.
 
-- **所有 SSH 模版**：只支持 Linux；只用密钥登录，不会弹密码或 2FA 提示。需要密码或 2FA 的机器，先在终端里开一个共享连接（`ControlMaster`），监控会复用它。连不上时会逐步拉长重试间隔，最长 5 分钟。
-- **slurm 的预计等待**有两个数，并排显示：
-  - **Slurm 的演算**：用 `sbatch --test-only` 问调度器"这样一个作业现在提交，最早什么时候开始"，每个"分区 × 卡型号"问一次。只演算、不提交，但每问一次会用掉一个作业号。它假设所有正在跑的作业都用满时限，所以常常比实际悲观得多；另一方面它不考虑排在你前面的其他人，所以也可能偏乐观。当作粗略参考。
-  - **你自己的记录**：从 Slurm 记账里读你过去 30 天的作业，统计从提交到开始实际等了多久（中位数、最长、作业数）。只能看到你自己的作业。
-  - 你的账号没有权限的分区，第一次被拒绝后就不再问了。
-- **slurm**：读卡是在你自己的作业里起一个几秒钟的小步骤（`srun --jobid … --overlap`），只看得到作业自己的卡。作业的"内存用量"是 Slurm 记账的数字，包含文件缓存；读卡时会顺带读出其中有多少是缓存，页面只对缓存以外的部分报警。
-- **pbs**：需要 `qstat -f -F json`（PBS Professional 14 及以上、OpenPBS）；Torque 不支持。没有"作业内读卡"，卡的真实利用率看不到。**这个模版只在模拟数据上测过，还没连过真实的 PBS 集群。**
-- **website**：请求从这台电脑发出，测的是从你这里看到的可用性和速度。可用率从监控启动时算起，重启会清零。
+- **All SSH templates:** Linux only. Logins use keys; the monitor never shows a password or 2FA prompt. For a machine that needs one, open a shared connection (`ControlMaster`) from a terminal first and the monitor reuses it. When a host cannot be reached, retries are spaced further and further apart, up to 5 minutes.
+- **slurm, expected wait:** two numbers, side by side.
+  - **Slurm's estimate:** `sbatch --test-only` asks the scheduler when such a job would start if submitted now, once per partition and card type. Nothing is submitted, though each question uses up a job number. It assumes every running job uses its whole time limit, so it is often far more pessimistic than what happens; on the other hand it ignores the people queued ahead of you, so it can also be optimistic. Treat it as a rough guide.
+  - **Your own record:** from Slurm's accounting, how long your jobs of the last 30 days really waited from submission to start (median, longest, number of jobs). Only your own jobs are visible.
+  - A partition your account may not use is skipped after the first refusal.
+- **slurm, cards and memory:** the card reading is a short job step inside your own job (`srun --jobid … --overlap`), which sees only that job's cards. A job's memory figure is Slurm's own and includes file cache; the card reading also finds out how much of it is cache, and the page warns only about the rest.
+- **pbs:** needs `qstat -f -F json` (PBS Professional 14 or later, OpenPBS). Torque is not supported. There is no in-job card reading, so real card utilisation is not shown. **This template has only been tested against simulated data, not a real PBS cluster.**
+- **website:** requests come from this computer, so availability and speed are as seen from where you are. Availability counts from when the monitor started and resets on restart.
 
-## 命令行
+## Command line
 
 ```bash
-python3 server.py --port 9000              # 换端口
-python3 server.py --interval 30            # 所有模版统一用 30 秒间隔
-python3 server.py slurm=mycluster website=https://example.com   # 启动时顺便添加
+python3 server.py --port 9000              # another port
+python3 server.py --interval 30            # one 30-second interval for every template
+python3 server.py slurm=mycluster website=https://example.com   # also add these at start
 ```
 
-趋势图和可用率都只存在内存里，重启后重新开始；服务器列表存在 `config.json`。
+Trends and availability are kept in memory only and start again after a restart. The list of servers is saved in `config.json`.
