@@ -1,0 +1,17 @@
+{
+  "label": "PBS cluster (login node)",
+  "description": "A PBS Professional or OpenPBS login node. Leads with your jobs (qstat) and the cluster's GPUs (pbsnodes); the login node's own stats are folded away.",
+  "kind": "ssh",
+  "target": "SSH host alias or user@host of the login node",
+  "order": 30,
+  "options": {
+    "interval": 10,
+    "scheduler": "pbs",
+    "scheduler_every": 60,
+    "pbs_gpu_group": "queue",
+    "fold_node": true,
+    "processes": 8,
+    "disk_warn": 80,
+    "disk_critical": 90
+  }
+}

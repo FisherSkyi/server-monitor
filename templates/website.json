@@ -1,0 +1,19 @@
+{
+  "label": "Static website or blog",
+  "description": "A site checked over HTTP from this computer: is it up, how fast it answers, when its TLS certificate expires, and the newest post in its RSS/Atom feed.",
+  "kind": "http",
+  "target": "Web address, e.g. https://example.com",
+  "order": 40,
+  "options": {
+    "interval": 60,
+    "paths": [
+      "/"
+    ],
+    "expect_status": 200,
+    "expect_text": "",
+    "timeout": 10,
+    "slow_ms": 2000,
+    "cert_warn_days": 14,
+    "feed": "auto"
+  }
+}

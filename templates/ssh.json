@@ -1,0 +1,14 @@
+{
+  "label": "Linux server (direct SSH)",
+  "description": "One machine you log in to directly. Shows CPU, memory, load, network, disks, its GPUs and the busiest processes.",
+  "kind": "ssh",
+  "target": "SSH host alias or user@host",
+  "order": 10,
+  "options": {
+    "interval": 5,
+    "scheduler": "none",
+    "processes": 8,
+    "disk_warn": 80,
+    "disk_critical": 90
+  }
+}

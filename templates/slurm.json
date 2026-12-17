@@ -1,0 +1,23 @@
+{
+  "label": "Slurm cluster (login node)",
+  "description": "A Slurm login node. Leads with your jobs, the expected wait for a new job, and the cluster's GPUs by type; the login node's own stats are folded away. Reads your cards with nvidia-smi inside your running jobs.",
+  "kind": "ssh",
+  "target": "SSH host alias or user@host of the login node",
+  "order": 20,
+  "options": {
+    "interval": 5,
+    "scheduler": "slurm",
+    "scheduler_every": 60,
+    "gpu_check_every": 3600,
+    "finished_hours": 24,
+    "queue_estimate_every": 1800,
+    "queue_estimate_cpus": 8,
+    "queue_estimate_mem_gb": 64,
+    "queue_estimate_partitions": [],
+    "queue_history_days": 30,
+    "fold_node": true,
+    "processes": 8,
+    "disk_warn": 80,
+    "disk_critical": 90
+  }
+}

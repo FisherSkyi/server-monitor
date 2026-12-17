@@ -1,0 +1,9 @@
+{
+  "servers": [
+    { "name": "cluster", "template": "slurm", "target": "mycluster",
+      "options": { "fallback_target": "mycluster-via-jump" } },
+    { "name": "gpu-box", "template": "ssh", "target": "gpu-box" },
+    { "name": "blog", "template": "website", "target": "https://example.com",
+      "options": { "paths": ["/", "/about/"], "interval": 300 } }
+  ]
+}

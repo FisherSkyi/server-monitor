@@ -1,0 +1,8 @@
+# Your own list of monitored servers (host names, addresses). Start from config.example.json.
+config.json
+
+# Local tooling and caches
+.claude/
+__pycache__/
+*.pyc
+.DS_Store

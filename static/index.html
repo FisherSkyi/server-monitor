@@ -1,0 +1,1144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Server Monitor</title>
+<script>
+  // Saved theme goes on <html> before the first paint; without one the page follows the system.
+  try { const t = localStorage.getItem("srvmon.theme"); if (t === "dark" || t === "light") document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+<style>
+  :root {
+    color-scheme: light;
+    --plane: #f9f9f9; --surface: #ffffff;
+    --text: #191919; --text-2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+    --series-1: #257de0; --series-2: #f47230;
+    --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
+  }
+  /* Dark palette. It follows the system until the toggle picks a theme, which
+     is stored as data-theme on <html>. Keep the two blocks below identical. */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --plane: #0b0b0b; --surface: #191919;
+      --text: #efefef; --text-2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+      --series-1: #338ced; --series-2: #e76624;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --plane: #0b0b0b; --surface: #191919;
+    --text: #efefef; --text-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --series-1: #338ced; --series-2: #e76624;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--plane); color: var(--text);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 20px 48px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0; }
+  h2 { font-size: 16px; font-weight: 600; margin: 0; }
+  h3 { font-size: 12px; font-weight: 600; margin: 0 0 10px; color: var(--text-2);
+       text-transform: uppercase; letter-spacing: .04em; }
+  [hidden] { display: none !important; }
+
+  /* Header: title, add form, theme. When it gets narrow the form drops to its own full-width row. */
+  .top { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 14px; }
+  .top .spacer { flex: 1; }
+  .top h1 { order: 1; } .top .spacer { order: 2; } .top form { order: 3; } .top .theme-btn { order: 4; }
+  form { display: flex; gap: 8px; min-width: 0; }
+  form .combo.grow { flex: 1 1 240px; min-width: 0; }
+  input[type=text] { font: inherit; color: inherit; background: var(--surface); width: 100%; min-width: 0;
+        border: 1px solid var(--axis); border-radius: 6px; padding: 6px 10px; }
+  @media (max-width: 760px) {
+    .top form { order: 5; flex: 1 1 100%; }
+    .tpl-btn { max-width: 46vw; } .tpl-btn span { overflow: hidden; text-overflow: ellipsis; }
+  }
+  /* Jump strip: one chip per monitored thing, so a long page stays navigable. */
+  .nav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+  .nav button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; font-size: 13px; border-radius: 14px; }
+  .nav .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--axis); flex: none; }
+  .nav .up .dot { background: var(--good); }
+  .nav .down { border-color: var(--critical); } .nav .down .dot { background: var(--critical); border-radius: 2px; }
+  .card.flash { outline: 2px solid var(--series-1); outline-offset: 2px; }
+  .tpl-btn { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .tpl-btn svg { color: var(--text-2); flex: none; transition: transform .12s; }
+  .tpl-btn[aria-expanded="true"] { border-color: var(--text-2); }
+  .tpl-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
+  .suggest.tpl-menu { right: auto; width: 340px; max-width: calc(100vw - 40px); max-height: 420px; }
+  .suggest.tpl-menu::before { content: "Template"; }
+  .suggest.tpl-menu li { display: grid; grid-template-columns: 14px 1fr; gap: 8px; padding: 8px 10px 8px 8px;
+        font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .suggest.tpl-menu li b { font-weight: 600; display: block; }
+  .suggest.tpl-menu li .desc { display: block; color: var(--text-2); font-size: 12px; margin-top: 2px; }
+  .suggest.tpl-menu li .check { color: var(--series-1); font-weight: 700; }
+  .suggest.tpl-menu li.active { background: color-mix(in srgb, var(--series-1) 18%, var(--surface)); }
+  .tag.via { border-color: var(--series-1); color: var(--text); }
+  .tag { font-size: 11px; color: var(--text-2); border: 1px solid var(--axis); border-radius: 10px; padding: 0 7px; }
+  .tile .value.small-value { font-size: 20px; }
+  .theme-btn { display: inline-flex; align-items: center; justify-content: center; flex: none;
+        width: 34px; height: 34px; padding: 0; color: var(--text-2); }
+  .theme-btn:hover { color: var(--text); }
+  .theme-btn .sun, .theme-btn[data-next="light"] .moon { display: none; }
+  .theme-btn[data-next="light"] .sun { display: block; }
+  .combo { position: relative; }
+  .suggest { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 10; margin: 0; padding: 4px;
+        list-style: none; max-height: 300px; overflow: auto; background: var(--surface);
+        border: 1px solid var(--axis); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+  .suggest::before { content: "From your SSH config"; display: block; padding: 4px 8px 6px;
+        color: var(--text-2); font-size: 12px; }
+  .suggest li { padding: 6px 8px; border-radius: 5px; cursor: pointer;
+        font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .suggest li:hover, .suggest li[aria-selected="true"] { background: color-mix(in srgb, var(--series-1) 18%, var(--surface)); }
+  button { font: inherit; color: inherit; background: var(--surface); cursor: pointer;
+        border: 1px solid var(--axis); border-radius: 6px; padding: 6px 12px; }
+  button:hover { border-color: var(--text-2); }
+  button.quiet { border-color: transparent; background: none; color: var(--text-2); white-space: nowrap; }
+  button.quiet:hover { color: var(--text); border-color: var(--axis); }
+  button.quiet.sure { color: var(--text); border-color: var(--critical); }
+  :focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+  .form-error { color: var(--critical); font-size: 13px; margin: -8px 0 16px; text-align: right; }
+
+  .banner, .alert { border: 1px solid var(--border); border-left: 3px solid var(--critical);
+        background: var(--surface); border-radius: 6px; padding: 10px 14px; }
+  .banner { margin-bottom: 16px; }
+  .alert { margin: 14px 0 0; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+  .alert .msg { flex: 1 1 320px; overflow-wrap: anywhere; }
+  .alert .when { color: var(--text-2); font-size: 13px; }
+  code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  .empty { background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+        padding: 36px 24px; text-align: center; }
+  .empty p { margin: 0 0 14px; color: var(--text-2); }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+        padding: 18px 20px 20px; margin-bottom: 16px; }
+  .card-head { display: flex; gap: 12px; align-items: flex-start; }
+  .ident { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+  .meta { color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
+  .status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+  .status .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--axis); }
+  .status.up .dot { background: var(--good); }
+  .status.down .dot { background: var(--critical); border-radius: 2px; }
+  .stale { opacity: .45; }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 16px; }
+  @media (max-width: 560px) { .tiles { grid-template-columns: 1fr 1fr; } }
+  /* Column layout with the trend pinned to the bottom, so trends line up across tiles. */
+  .tile { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px 10px; min-width: 0;
+        display: flex; flex-direction: column; }
+  .tile .label { color: var(--text-2); font-size: 13px; }
+  .tile .value { font-size: 28px; font-weight: 600; line-height: 1.2; min-height: 34px; }
+  .tile .value small { font-size: 15px; font-weight: 500; color: var(--text-2); margin-left: 2px; }
+  .tile .sub { color: var(--text-2); font-size: 12px; min-height: 18px; white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis; }
+  .tile .pair { font-size: 17px; font-weight: 600; line-height: 1.2; min-height: 34px;
+        display: flex; flex-wrap: wrap; gap: 0 14px; align-items: center; }
+  .key { display: inline-block; width: 12px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  .pair .name { font-size: 12px; font-weight: 400; color: var(--text-2); margin-right: 5px; }
+
+  .chart { position: relative; margin-top: auto; padding-top: 8px; }
+  .chart .axis { display: flex; justify-content: space-between; color: var(--text-2); font-size: 11px; margin-top: 2px;
+        font-variant-numeric: tabular-nums; }
+  .chart svg { display: block; overflow: visible; }
+  .chart .base { stroke: var(--axis); stroke-width: 1; }
+  .chart .cross { stroke: var(--axis); stroke-width: 1; }
+  .chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .chart .area { opacity: .10; }
+  .chart .pt { stroke: var(--surface); stroke-width: 2; }
+  .tip { position: absolute; bottom: 80px; z-index: 5; pointer-events: none; white-space: nowrap;
+        background: var(--surface); border: 1px solid var(--axis); border-radius: 6px;
+        padding: 6px 9px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.14); }
+  .tip .t { color: var(--text-2); }
+  .tip b { font-weight: 600; }
+
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px 32px; margin-top: 22px; }
+  @media (max-width: 800px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+  .rows { display: grid; grid-template-columns: fit-content(45%) minmax(60px, 1fr) auto; gap: 9px 12px; align-items: center; }
+  .row { display: contents; }
+  .row .name { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; }
+  .row .nums { color: var(--text-2); font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  .row .nums b { color: var(--text); font-weight: 600; }
+  /* GPU rows have one more column: who is on the card, right beside its name. */
+  .rows.owned { grid-template-columns: fit-content(44%) fit-content(34%) minmax(60px, 1fr); }
+  .rows.owned .nums { grid-column: 1 / -1; text-align: left; margin: -5px 0 5px; }
+  .row .owner { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .owner.nobody { font-weight: 400; color: var(--text-2); }
+  .row .owner.old { opacity: .6; }
+  /* Narrow: name and bar on one line, the numbers on the next, so neither gets squeezed away. */
+  @media (max-width: 620px) {
+    .rows { grid-template-columns: fit-content(62%) minmax(60px, 1fr); }
+    .row .nums { grid-column: 1 / -1; text-align: left; margin: -5px 0 5px; }
+  }
+  .meter { --fill: var(--series-1); height: 8px; border-radius: 4px; overflow: hidden;
+        background: color-mix(in srgb, var(--fill) 20%, var(--surface)); }
+  .meter i { display: block; height: 100%; border-radius: 4px; background: var(--fill); }
+  .meter.warning { --fill: var(--warning); }
+  .meter.critical { --fill: var(--critical); }
+  .flag { font-weight: 600; color: var(--text); }
+  .gpus { margin-top: 22px; }
+  .none { color: var(--text-2); font-size: 13px; }
+
+  .sec-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 22px 0 10px; }
+  .sec-head h3 { margin: 0; }
+  .sec-head .note { color: var(--text-2); font-size: 12px; }
+  .slurm td { vertical-align: top; padding-top: 8px; padding-bottom: 8px; }
+  .slurm td.job { min-width: 120px; }
+  .slurm td.job b { font-weight: 600; display: block; overflow-wrap: break-word; }
+  .small { font-size: 12px; color: var(--text-2); }
+  .badge { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
+  .badge .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--axis); flex: none; }
+  .badge.good .dot { background: var(--good); }
+  .badge.bad .dot { background: var(--critical); border-radius: 2px; }
+  .cm { min-width: 120px; max-width: 200px; white-space: nowrap; }
+  .cm + .small { margin-top: 2px; }
+  td > .cm:not(:first-child) { margin-top: 6px; }
+  /* Wide tables turn into one block per row when the page is narrow: each value under its own label. */
+  @media (max-width: 760px) {
+    table.stack, table.stack tbody { display: block; }
+    table.stack thead { display: none; }
+    table.stack tr { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; padding: 12px 0; border-bottom: 1px solid var(--grid); }
+    table.stack td, table.stack td.n { display: block; border: 0; padding: 0; text-align: left; }
+    table.stack td.job { grid-column: 1 / -1; }
+    table.stack td[data-label]::before { content: attr(data-label); display: block; color: var(--text-2); font-size: 12px; font-weight: 400; margin-bottom: 2px; }
+    table.stack td:empty { display: none; }
+    .cm { max-width: none; }
+  }
+  .cm .small { white-space: normal; }
+  .cm .meter { height: 4px; margin: 5px 0 3px; }
+  td.free, span.free { font-weight: 600; }
+  span.dim { color: var(--text-2); }
+  .gput .meter { min-width: 120px; }
+  /* Short tables keep their columns together instead of stretching across the card. */
+  table.fit { width: auto; min-width: min(100%, 460px); }
+  table.fit th, table.fit td { padding-right: 36px; }
+  table.fit th.n, table.fit td.n { padding-left: 0; }
+  table.fit th:last-child, table.fit td:last-child { padding-right: 0; }
+  details.node { margin-top: 24px; border-top: 1px solid var(--grid); padding-top: 14px; }
+  details.node > summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
+  details.node > summary b { color: var(--text); font-weight: 600; margin: 0 8px 0 4px; }
+  details.node.plain { margin: 0; border: 0; padding: 0; }
+  details.node.plain > summary { display: none; }
+  .scroll { overflow-x: auto; }
+  .sec-head button { font-size: 12px; padding: 2px 9px; }
+  button:disabled { opacity: .55; cursor: default; }
+  .cm + .cm { margin-top: 8px; }
+  button.fold { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer;
+        display: inline-flex; align-items: center; gap: 7px; }
+  button.fold .chev { color: var(--text-2); display: inline-flex; }
+  button.fold .chev svg { transition: transform .12s; }
+  button.fold[aria-expanded="false"] .chev svg { transform: rotate(-90deg); }
+  button.fold:hover .chev { color: var(--text); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; font-weight: 500; color: var(--text-2); padding: 0 8px 6px 0; border-bottom: 1px solid var(--grid); }
+  td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--grid); }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; padding-right: 0; padding-left: 8px; }
+  td.cmd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 0; width: 50%;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  td.dim { color: var(--text-2); }
+  /* Narrow: drop the PID column so the command and the last column are not squeezed out. */
+  @media (max-width: 560px) { .proct th:nth-child(3), .proct td:nth-child(3) { display: none; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <h1>Server Monitor</h1>
+    <span class="spacer"></span>
+    <form id="add-form">
+      <div class="combo">
+        <button type="button" id="tpl-btn" class="tpl-btn" role="combobox" aria-haspopup="listbox"
+                aria-expanded="false" aria-controls="tpl-menu" aria-label="Template">
+          <span id="tpl-label"></span>
+          <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"
+               fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <ul class="suggest tpl-menu" id="tpl-menu" role="listbox" aria-label="Templates" hidden></ul>
+      </div>
+      <div class="combo grow">
+        <input type="text" id="add-input" placeholder="SSH host or user@host" aria-label="What to monitor"
+               role="combobox" aria-expanded="false" aria-controls="suggest" aria-autocomplete="list"
+               autocomplete="off" spellcheck="false">
+        <ul class="suggest" id="suggest" role="listbox" aria-label="Hosts from your SSH config" hidden></ul>
+      </div>
+      <button type="submit">Add</button>
+    </form>
+    <button type="button" id="theme-btn" class="theme-btn">
+      <svg class="moon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1z"
+           fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+      <svg class="sun" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor"
+           stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.4v1.4M8 13.2v1.4M1.4 8h1.4M13.2 8h1.4M3.3 3.3l1 1M11.7 11.7l1 1M3.3 12.7l1-1M11.7 4.3l1-1"/></g></svg>
+    </button>
+  </div>
+  <div class="form-error" id="form-error" hidden></div>
+  <nav class="nav" id="nav" aria-label="Jump to" hidden></nav>
+  <div class="banner" id="tpl-errors" hidden></div>
+  <div class="banner" id="offline" hidden>
+    The monitor is not running. Start it with <code>python3 server.py</code> in the Server-Monitor folder.
+  </div>
+  <div id="empty" class="empty" hidden>
+    <p id="empty-text"></p>
+    <div class="chips" id="chips"></div>
+  </div>
+  <div id="cards"></div>
+</main>
+
+<script>
+"use strict";
+const NS = "http://www.w3.org/2000/svg";
+const $ = id => document.getElementById(id);
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, "");
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  el.append(...kids.filter(k => k != null));
+  return el;
+}
+
+/* ---------- formatting ---------- */
+function bytes(n) {
+  if (n == null) return "–";
+  const u = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)) + " " + u[i];
+}
+function rate(n) {
+  if (n == null) return "–";
+  const u = ["B/s", "KB/s", "MB/s", "GB/s"];
+  let i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return (n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)) + " " + u[i];
+}
+const pct = n => n == null ? "–" : Math.round(n) + "%";
+const millis = n => n == null ? "–" : n >= 1000 ? (n / 1000).toFixed(2) + " s" : Math.round(n) + " ms";
+const day = t => { const d = new Date(t * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const fixed2 = n => n == null ? "–" : n.toFixed(2);
+function uptime(s) {
+  if (s == null) return "";
+  const d = Math.floor(s / 86400), hr = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? `${d}d ${hr}h` : hr ? `${hr}h ${m}m` : `${m}m`;
+}
+function ago(s) {
+  s = Math.max(0, Math.round(s));
+  return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h`;
+}
+const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour12: false });
+
+/* ---------- trend chart: one y-scale, hover crosshair + tooltip ---------- */
+const charts = new Set();
+function niceMax(v) {
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 5, 10]) if (v <= m * p) return m * p;
+  return 10 * p;
+}
+function makeChart(name, series, opts) {
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("role", "img");
+  const tip = h("div", { class: "tip", hidden: true });
+  const from = h("span"), root = h("div", { class: "chart" });
+  root.append(svg, h("div", { class: "axis", "aria-hidden": "true" }, from, h("span", {}, "now")), tip);
+  const H = 56, TOP = 6, RIGHT = 6;
+  let pts = [], gap = 17, hoverX = null;
+
+  function draw() {
+    const W = root.clientWidth;
+    if (!W) return;
+    svg.setAttribute("width", W); svg.setAttribute("height", H);
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    let out = `<line class="base" x1="0" x2="${W}" y1="${H - .5}" y2="${H - .5}"/>`;
+    if (!pts.length) { svg.innerHTML = out; tip.hidden = true; svg.setAttribute("aria-label", name + ": no data yet"); return; }
+    const t1 = pts[pts.length - 1].t, t0 = Math.min(pts[0].t, t1 - 120);
+    setText(from, clock(t0).slice(0, 5));
+    let max = opts.max;
+    if (!max) {
+      max = opts.floor || 1;
+      for (const p of pts) for (const s of series) if (p[s.key] > max) max = p[s.key];
+      max = niceMax(max);
+    }
+    const X = t => (t - t0) / (t1 - t0) * (W - RIGHT);
+    const Y = v => H - 1 - Math.min(v, max) / max * (H - TOP - 1);
+    let dots = "";
+    for (const s of series) {
+      const segs = []; let cur = [], lastT = null, last = null;
+      for (const p of pts) {
+        const v = p[s.key];
+        if (v == null || (lastT != null && p.t - lastT > gap)) { if (cur.length) segs.push(cur); cur = []; }
+        if (v != null) { cur.push([X(p.t), Y(v)]); last = p; }
+        lastT = p.t;
+      }
+      if (cur.length) segs.push(cur);
+      for (const seg of segs) {
+        if (seg.length < 2) continue;
+        const d = seg.map((q, i) => (i ? "L" : "M") + q[0].toFixed(1) + " " + q[1].toFixed(1)).join("");
+        if (series.length === 1)
+          out += `<path class="area" fill="${s.color}" d="${d}L${seg[seg.length - 1][0].toFixed(1)} ${H - 1}L${seg[0][0].toFixed(1)} ${H - 1}Z"/>`;
+        out += `<path class="line" stroke="${s.color}" d="${d}"/>`;
+      }
+      if (last && last === pts[pts.length - 1])
+        dots += `<circle class="pt" fill="${s.color}" cx="${X(last.t).toFixed(1)}" cy="${Y(last[s.key]).toFixed(1)}" r="4"/>`;
+    }
+    let hover = null;
+    if (hoverX != null) {
+      for (const p of pts) if (!hover || Math.abs(X(p.t) - hoverX) < Math.abs(X(hover.t) - hoverX)) hover = p;
+      const x = X(hover.t);
+      out += `<line class="cross" x1="${x}" x2="${x}" y1="0" y2="${H}"/>`;
+      dots = "";
+      for (const s of series) if (hover[s.key] != null)
+        dots += `<circle class="pt" fill="${s.color}" cx="${x.toFixed(1)}" cy="${Y(hover[s.key]).toFixed(1)}" r="4"/>`;
+      tip.replaceChildren(h("div", { class: "t" }, clock(hover.t)),
+        ...series.map(s => h("div", {}, h("span", { class: "key", style: `background:${s.color}` }),
+          series.length > 1 ? s.label + " " : "", h("b", {}, opts.fmt(hover[s.key])))));
+      tip.hidden = false;
+      tip.style.left = Math.max(0, Math.min(W - tip.offsetWidth, x - tip.offsetWidth / 2)) + "px";
+    } else tip.hidden = true;
+    svg.innerHTML = out + dots;
+
+    const latest = pts[pts.length - 1];
+    svg.setAttribute("aria-label", `${name}, last ${ago(t1 - pts[0].t)}: ` + series.map(s => {
+      const vals = pts.map(p => p[s.key]).filter(v => v != null);
+      return vals.length ? `${s.label} now ${opts.fmt(latest[s.key])}, low ${opts.fmt(Math.min(...vals))}, high ${opts.fmt(Math.max(...vals))}` : `${s.label} no data`;
+    }).join("; "));
+  }
+  svg.addEventListener("mousemove", e => { hoverX = e.clientX - svg.getBoundingClientRect().left; draw(); });
+  svg.addEventListener("mouseleave", () => { hoverX = null; draw(); });
+  const chart = { root, draw, set(points, interval) { pts = points; gap = interval * 3 + 2; draw(); } };
+  charts.add(chart);
+  return chart;
+}
+window.addEventListener("resize", () => charts.forEach(c => c.root.isConnected ? c.draw() : charts.delete(c)));
+
+/* ---------- host cards ---------- */
+const S1 = "var(--series-1)", S2 = "var(--series-2)";
+const cards = new Map();
+
+function tile(label, chart, pair) {
+  const t = { value: h("div", { class: pair ? "pair" : "value" }), sub: h("div", { class: "sub" }), chart };
+  t.root = h("div", { class: "tile" }, h("div", { class: "label" }, label), t.value, t.sub, chart ? chart.root : null);
+  return t;
+}
+function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
+function big(el, number, unit) { el.replaceChildren(number, ...(unit ? [h("small", {}, unit)] : [])); }
+
+/* The part every card has: title line (fold, status, summary, template, remove) and the
+   error box. A card supplies its body and an update(c, s, d, now) for its own content. */
+const api = (name, action) => `/api/servers/${encodeURIComponent(name)}` + (action ? "/" + action : "");
+function shell(c, body, update) {
+  const name = c.name;
+  c.update = update;
+  c.status = h("span", { class: "status" });
+  c.meta = h("span", { class: "meta" });
+  c.tag = h("span", { class: "tag" });
+  c.via = h("span", { class: "tag via", hidden: true });   // shown while a server is read through its fallback route
+  c.msg = h("span", { class: "msg" });
+  c.when = h("span", { class: "when" });
+  c.retry = h("button", { type: "button", onclick: () => post(api(name, "retry")) }, "Retry now");
+  c.alert = h("div", { class: "alert", hidden: true }, c.msg, c.when, c.retry);
+  c.body = body;
+  const calm = () => { clearTimeout(c.removeTimer); c.remove.classList.remove("sure"); c.remove.textContent = "Remove"; };
+  c.root = h("section", { class: "card", "aria-label": name },
+    h("div", { class: "card-head" },
+      h("div", { class: "ident" }, h("h2", {}, c.fold = h("button", { type: "button", class: "fold", "aria-expanded": "true",
+        title: "Fold or unfold. Monitoring continues either way.", onclick: () => setFolded(c, !c.folded, true) },
+        c.chev = h("span", { class: "chev", "aria-hidden": "true" }), name)), c.status, c.tag, c.via, c.meta),
+      c.remove = h("button", { type: "button", class: "quiet", title: "Stop monitoring " + name + " and take it out of config.json",
+        onclick: () => {
+          // Removing also drops the entry (and any options) from config.json, so it takes two clicks.
+          if (c.remove.classList.contains("sure")) return fetch(api(name), { method: "DELETE" }).then(tick);
+          c.remove.classList.add("sure");
+          c.remove.textContent = "Click again to remove";
+          clearTimeout(c.removeTimer);
+          c.removeTimer = setTimeout(calm, 4000);
+        }, onblur: () => calm() }, "Remove")),
+    c.alert, c.body);
+  c.chev.innerHTML = '<svg viewBox="0 0 12 12" width="12" height="12"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  if (foldedHosts.has(name)) setFolded(c, true, false);
+  return c;
+}
+const LABELS = { ssh: ["Online", "Unreachable", "Connecting…"], http: ["Online", "Down", "Checking…"], broken: ["", "Not started", ""] };
+function updateCard(c, s, now) {
+  c.last = [s, now];
+  const d = s.latest, up = s.status === "up", [okLabel, downLabel, waitLabel] = LABELS[s.kind] || LABELS.ssh;
+  c.status.className = "status " + s.status;
+  c.status.replaceChildren(h("span", { class: "dot" }), up ? okLabel : s.status === "down" ? downLabel : waitLabel);
+  setText(c.tag, s.template);
+  c.tag.title = s.template_label ? `Template: ${s.template_label}` : "";
+  const detour = up && s.route === "fallback" && !!s.fallback;
+  c.via.hidden = !detour;
+  if (detour) {
+    setText(c.via, "via " + s.fallback);
+    c.via.title = `${s.target} does not answer directly from this network, so this is read through ${s.fallback}. ` +
+      `The direct route is tried again every ${span(s.options.direct_retry_every)}.`;
+  }
+  c.alert.hidden = s.status !== "down";
+  if (s.status === "down") {
+    setText(c.msg, s.error || "Connection failed");
+    const wait = s.next_poll ? s.next_poll - now : 0;
+    c.retry.hidden = s.kind === "broken";
+    setText(c.when, s.kind === "broken" ? "Fix config.json or the template, then restart the monitor." :
+      (s.last_ok ? `Last seen ${ago(now - s.last_ok)} ago. ` : "") + (wait > 1 ? `Next try in ${ago(wait)}.` : "Trying again…"));
+  }
+  c.body.hidden = !d || c.folded;
+  c.body.classList.toggle("stale", !up && s.kind === "ssh");
+  if (!d) { setText(c.meta, s.kind === "broken" ? s.target : ""); return; }
+  c.update(c, s, d, now);
+}
+
+function buildBroken(name) { return shell({ name }, h("div", {}), () => {}); }
+
+/* ---------- website card ---------- */
+function buildWeb(name) {
+  const c = { name };
+  c.speed = tile("Response time", makeChart("Response time of the first page", [{ key: "ms", label: "Response", color: S1 }], { floor: 100, fmt: millis }));
+  c.avail = tile("Availability");
+  c.cert = tile("TLS certificate");
+  c.post = tile("Latest post");
+  c.checks = h("tbody");
+  const th = (label, cls) => h("th", cls ? { class: cls } : {}, label);
+  return shell(c, h("div", {},
+    h("div", { class: "tiles" }, c.speed.root, c.avail.root, c.cert.root, c.post.root),
+    h("div", { class: "sec-head" }, h("h3", {}, "Pages checked")),
+    h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, th("Page"), th("Result"), th("Status", "n"), th("Time", "n"), th("Size", "n"))), c.checks))),
+    updateWeb);
+}
+function updateWeb(c, s, d, now) {
+  const o = s.options, home = d.checks[0];
+  if (c.folded) {
+    setText(c.meta, [home.status != null ? "status " + home.status : "no answer", millis(home.ms),
+      d.cert && d.cert.days_left != null ? `certificate ${d.cert.days_left} days left` : ""].filter(Boolean).join(" · "));
+    return;
+  }
+  setText(c.meta, [d.url, d.server, d.generator].filter(Boolean).join(" · "));
+  if (c.sampleT === d.t) return;
+  c.sampleT = d.t;
+
+  big(c.speed.value, home.ms == null ? "–" : millis(home.ms).split(" ")[0], home.ms == null ? "" : millis(home.ms).split(" ")[1]);
+  setText(c.speed.sub, (home.slow ? `⚠ Slow (over ${millis(o.slow_ms)}) · ` : "") + `checked every ${o.interval} s`);
+  c.speed.chart.set(s.history, o.interval);
+
+  big(c.avail.value, d.uptime_pct == null ? "–" : (d.uptime_pct === 100 ? "100" : d.uptime_pct.toFixed(1)), "%");
+  setText(c.avail.sub, `of ${s.history.length} check${s.history.length === 1 ? "" : "s"} since ${clock(d.since).slice(0, 5)}`);
+
+  const cert = d.cert;
+  if (!cert) { big(c.cert.value, "–"); setText(c.cert.sub, "Served over plain http, so there is no certificate"); }
+  else if (cert.days_left == null) { big(c.cert.value, "–"); setText(c.cert.sub, "⚠ " + (cert.error || "Could not read the certificate")); }
+  else {
+    big(c.cert.value, String(cert.days_left), cert.days_left === 1 ? "day left" : "days left");
+    setText(c.cert.sub, (cert.days_left < o.cert_warn_days ? "⚠ Expires soon · " : "") + `expires ${day(cert.expires)}` + (cert.issuer ? ` · ${cert.issuer}` : ""));
+  }
+
+  const feed = d.feed;
+  c.post.value.classList.add("small-value");
+  if (!feed) { big(c.post.value, "–"); setText(c.post.sub, o.feed ? "No RSS or Atom feed found on the page" : "Feed check is off"); }
+  else if (feed.error || !feed.latest) { big(c.post.value, "–"); setText(c.post.sub, feed.error || "The feed has no dated entries"); }
+  else {
+    const days = Math.floor((now - feed.latest) / 86400);
+    big(c.post.value, days <= 0 ? "Today" : days === 1 ? "Yesterday" : `${days} days ago`);
+    setText(c.post.sub, feed.title || day(feed.latest));
+    c.post.sub.title = `${feed.title}\n${day(feed.latest)} · ${feed.count} entries in ${feed.url}`;
+  }
+
+  c.checks.replaceChildren(...d.checks.map(k => h("tr", {},
+    h("td", { class: "cmd", title: k.url }, k.path),
+    h("td", {}, h("span", { class: "badge " + (k.ok ? "good" : "bad") }, h("span", { class: "dot" }), k.ok ? (k.slow ? "OK, slow" : "OK") : "✕ " + (k.error || "Failed"))),
+    h("td", { class: "n" }, k.status == null ? "–" : String(k.status)), h("td", { class: "n" }, millis(k.ms)),
+    h("td", { class: "n dim" }, k.bytes == null ? "–" : bytes(k.bytes)))));
+}
+
+/* ---------- Linux server card (plain, Slurm or PBS) ---------- */
+function buildCard(host) {
+  const c = { name: host };
+  c.cpu = tile("CPU", makeChart("CPU usage", [{ key: "cpu", label: "CPU", color: S1 }], { max: 100, fmt: pct }));
+  c.mem = tile("Memory", makeChart("Memory usage", [{ key: "mem", label: "Memory", color: S1 }], { max: 100, fmt: pct }));
+  c.load = tile("Load average", makeChart("1-minute load", [{ key: "load", label: "Load", color: S1 }], { floor: 1, fmt: fixed2 }));
+  c.net = tile("Network", makeChart("Network throughput",
+    [{ key: "rx", label: "Down", color: S1 }, { key: "tx", label: "Up", color: S2 }], { floor: 1000, fmt: rate }), true);
+  c.disks = h("div", { class: "rows" });
+  c.gpus = h("div", { class: "rows" });
+  c.gpuBox = h("div", { class: "gpus", hidden: true }, h("h3", {}, "GPUs"), c.gpus);
+  c.procs = h("tbody");
+  const th = (label, cls) => h("th", cls ? { class: cls } : {}, label);
+  c.jobsTitle = h("h3", {}, "My jobs");
+  c.jobsNote = h("span", { class: "note" });
+  c.gpuBtn = h("button", { type: "button", title: "Reads nvidia-smi inside each of your running GPU jobs (a few seconds per job)",
+    onclick: () => { c.gpuBtn.disabled = true; c.gpuBtn.textContent = "Reading cards…"; c.gpuAsked = true;
+      post(api(host, "check-gpus")); } }, "Read cards now");
+  c.jobs = h("tbody");
+  c.jobsTable = h("div", { class: "scroll" }, h("table", { class: "stack" }, h("thead", {}, h("tr", {}, th("Job"), th("State"), th("Where"),
+    th("GPU"), th("Time"), th("CPU in use"), th("Memory in use"))), c.jobs));
+  c.jobsEmpty = h("div", { class: "none" }, "No jobs in the queue.");
+  c.done = h("tbody");
+  c.doneTitle = h("h3", {}, "Recently finished");
+  c.doneBox = h("div", {}, h("div", { class: "sec-head" }, c.doneTitle),
+    h("div", { class: "scroll" }, h("table", { class: "stack fit" }, h("thead", {}, h("tr", {}, th("Job"), th("Result"), th("Ran for"), th("Ended"), th("Exit code", "n"))), c.done)));
+  c.gpuHead = h("tr");
+  c.gpuTypes = h("tbody");
+  c.schedError = h("div", { class: "alert", hidden: true });
+  c.gpuNote = h("span", { class: "note" });
+  c.schedBody = h("div", {}, c.jobsTable, c.jobsEmpty, c.doneBox,
+    h("div", { class: "sec-head" }, h("h3", {}, "Cards on the cluster"), c.gpuNote),
+    h("div", { class: "scroll" }, h("table", { class: "gput stack fit" }, h("thead", {}, c.gpuHead), c.gpuTypes)));
+  c.slurm = h("div", { class: "slurm", hidden: true },
+    h("div", { class: "sec-head" }, c.jobsTitle, c.jobsNote, c.gpuBtn), c.schedError, c.schedBody);
+  c.summaryText = h("span");
+  c.summary = h("summary", {}, c.summaryTitle = h("b", {}, "Login node"), c.summaryText);
+  c.details = h("details", { class: "node plain", open: true,
+    ontoggle: () => [c.cpu, c.mem, c.load, c.net].forEach(t => t.chart.draw()) }, c.summary,
+    h("div", { class: "tiles" }, c.cpu.root, c.mem.root, c.load.root, c.net.root),
+    h("div", { class: "cols" },
+      h("div", {}, h("h3", {}, "Disks"), c.disks, c.gpuBox),
+      h("div", {}, h("h3", {}, "Top processes"),
+        h("table", { class: "proct" }, h("thead", {}, h("tr", {}, h("th", {}, "Command"), h("th", {}, "User"),
+          h("th", { class: "n" }, "PID"), h("th", { class: "n" }, "CPU"), h("th", { class: "n" }, "Mem"))), c.procs))));
+  c.llmBox = h("div", { hidden: true });
+  c.llm = new Map();     // port -> the tiles of that model server
+  return shell(c, h("div", {}, c.slurm, c.llmBox, c.details), updateHost);
+}
+
+/* ---------- model servers (vLLM): tokens per second ---------- */
+const tps = n => n == null ? "–" : (n >= 100 ? String(Math.round(n)) : n.toFixed(1)) + " tok/s";
+const compact = n => n == null ? "–" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? Math.round(n / 1e3) + "K" : n >= 1e3 ? (n / 1e3).toFixed(1) + "K" : String(Math.round(n));
+function renderLlm(c, servers, interval) {
+  c.llmBox.hidden = !servers.length;
+  const live = new Set();
+  for (const sv of servers) {
+    live.add(sv.port);
+    let b = c.llm.get(sv.port);
+    if (!b) {
+      b = { note: h("span", { class: "note" }) };
+      b.out = tile("Output, all requests", makeChart("Tokens generated per second, all requests together",
+        [{ key: "gen", label: "Output", color: S1 }], { floor: 10, fmt: tps }));
+      b.per = tile("Speed of one request", makeChart("Tokens per second of a single request",
+        [{ key: "per", label: "One request", color: S1 }], { floor: 10, fmt: tps }));
+      b.req = tile("Requests");
+      b.cache = tile("KV cache");
+      b.root = h("div", {}, h("div", { class: "sec-head" }, h("h3", {}, "Model server"), b.note),
+        h("div", { class: "tiles" }, b.out.root, b.per.root, b.req.root, b.cache.root));
+      c.llm.set(sv.port, b);
+      c.llmBox.append(b.root);
+    }
+    setText(b.note, `${sv.model || "vLLM"} on port ${sv.port}`);
+    const num = n => n == null ? "–" : tps(n).split(" ")[0];
+    big(b.out.value, num(sv.gen_rate), sv.gen_rate == null ? "" : "tok/s");
+    b.out.sub.textContent = `${compact(sv.gen_total)} tokens so far`;
+    b.out.sub.title = "Tokens generated per second, added up over every request running at once. The total counts from when the server started.";
+    b.out.chart.set(sv.history, interval);
+    big(b.per.value, num(sv.per_request), sv.per_request == null ? "" : "tok/s");
+    b.per.sub.textContent = sv.per_request == null ? (sv.gen_rate == null ? "measuring…" : "idle")
+      : sv.first_token != null ? `first token after ${sv.first_token.toFixed(1)} s` : "while a request is generating";
+    b.per.sub.title = "How fast a single request receives its tokens, averaged over the requests generating right now.";
+    b.per.chart.set(sv.history, interval);
+    big(b.req.value, String(Math.round(sv.running || 0)), "running");
+    b.req.sub.textContent = `${Math.round(sv.waiting || 0)} waiting · ${compact(sv.finished)} finished`;
+    big(b.cache.value, sv.kv_pct == null ? "–" : String(Math.round(sv.kv_pct)), sv.kv_pct == null ? "" : "% full");
+    b.cache.sub.textContent = (sv.hit_pct == null ? "" : `${Math.round(sv.hit_pct)}% of prompts from cache`) +
+      (sv.prompt_rate ? ` · reading ${tps(sv.prompt_rate)}` : "");
+    b.cache.sub.title = "How full the server's key-value cache is, and the share of all prompt tokens so far that it did not have to recompute.";
+  }
+  for (const [port, b] of c.llm) if (!live.has(port)) { b.root.remove(); c.llm.delete(port); }
+}
+
+function meterRow(name, value, nums, title, warn = 80, critical = 90) {
+  const level = value >= critical ? "critical" : value >= warn ? "warning" : "";
+  const meter = h("div", { class: "meter " + level, role: "meter", "aria-label": name,
+    "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(value || 0) },
+    h("i", { style: `width:${Math.max(0, Math.min(100, value || 0))}%` }));
+  return h("div", { class: "row" }, h("div", { class: "name", title: title || name }, name), meter,
+    h("div", { class: "nums" }, level ? h("span", { class: "flag" }, level === "critical" ? "⚠ Critical " : "⚠ High ") : null, ...nums));
+}
+
+/* ---------- Slurm: my jobs, finished jobs, GPU allocation ---------- */
+function span(s) {
+  if (s == null) return "–";
+  const d = Math.floor(s / 86400), hr = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? (hr ? `${d}d ${hr}h` : `${d}d`) : hr ? (m ? `${hr}h ${m}m` : `${hr}h`) : m ? `${m}m` : `${Math.round(s)}s`;
+}
+const STATES = {
+  RUNNING: ["Running", "good"], PENDING: ["Queued", ""], COMPLETING: ["Finishing", "good"], SUSPENDED: ["Paused", ""],
+  COMPLETED: ["✓ Completed", "good"], FAILED: ["✕ Failed", "bad"], TIMEOUT: ["✕ Timed out", "bad"],
+  OUT_OF_MEMORY: ["✕ Out of memory", "bad"], NODE_FAIL: ["✕ Node failed", "bad"], CANCELLED: ["Cancelled", ""],
+  PREEMPTED: ["Preempted", ""], DEADLINE: ["✕ Missed deadline", "bad"],
+};
+const REASONS = { Priority: "waiting for priority", Resources: "waiting for free resources", Dependency: "waiting on another job",
+  JobHeldUser: "held by you", JobHeldAdmin: "held by an admin", QOSGrpCpuLimit: "group CPU limit reached",
+  QOSMaxGRESPerUser: "your GPU limit reached", ReqNodeNotAvail: "requested node unavailable" };
+function badge(state) {
+  const [label, tone] = STATES[state] || [state.charAt(0) + state.slice(1).toLowerCase().replace(/_/g, " "), ""];
+  return h("span", { class: "badge " + tone }, h("span", { class: "dot" }), label);
+}
+function cellMeter(name, frac, text, sub, level) {
+  const p = Math.max(0, Math.min(100, (frac || 0) * 100));
+  return h("div", { class: "cm" }, h("div", {}, text),
+    h("div", { class: "meter " + (level || ""), role: "meter", "aria-label": name, "aria-valuemin": 0, "aria-valuemax": 100,
+      "aria-valuenow": Math.round(p) }, h("i", { style: `width:${p}%` })),
+    sub ? h("div", { class: "small" }, sub) : null);
+}
+const jobName = j => h("td", { class: "job" }, h("b", {}, j.name), h("span", { class: "small" }, "#" + j.id));
+const when = t => t ? t.slice(5, 16).replace("T", " ") : "";
+
+function renderSlurm(c, sl, now, o) {
+  const pbs = sl.kind === "pbs", who = pbs ? "PBS" : "Slurm";
+  setText(c.jobsTitle, sl.user ? `Jobs of ${sl.user}` : "My jobs");
+  setText(c.jobsNote, `Updated ${ago(now - sl.t)} ago`);
+  c.jobsNote.title = `${who} is asked every ${o.scheduler_every} s.`;
+  c.gpuBtn.hidden = pbs || !!sl.error;
+  c.gpuBtn.title = "Runs nvidia-smi for a few seconds inside each of your running GPU jobs." +
+    (sl.gpu_next ? ` Done automatically every ${span(o.gpu_check_every)}` + (sl.gpu_next > now ? `; next in ${ago(sl.gpu_next - now)}.` : ".") : "");
+  c.schedError.hidden = !sl.error;
+  c.schedBody.hidden = !!sl.error;
+  if (sl.error) { setText(c.schedError, sl.error); return; }
+  setText(c.doneTitle, pbs ? "Recently finished" : `Finished in the last ${o.finished_hours} hours`);
+  if (c.gpuAsked && c.gpuNext !== sl.gpu_next) {
+    c.gpuAsked = false; c.gpuBtn.disabled = false; c.gpuBtn.textContent = "Read cards now";
+  }
+  if (!c.gpuAsked) c.gpuNext = sl.gpu_next;
+  if (c.slurmT === sl.t) return;
+  c.slurmT = sl.t;
+  const td = (label, ...kids) => h("td", { "data-label": label }, ...kids);
+
+  c.jobsTable.hidden = !sl.jobs.length;
+  c.jobsEmpty.hidden = !!sl.jobs.length;
+  c.jobs.replaceChildren(...sl.jobs.map(j => {
+    const running = j.state === "RUNNING";
+    const where = td("Where", [j.partition, j.node].filter(Boolean).join(" · "));
+    const why = !running && (j.reason ? (REASONS[j.reason] ? `${REASONS[j.reason]} (${j.reason})` : j.reason) : "");
+    if (why) where.append(h("div", { class: "small" }, why));
+    if (j.waited != null) where.append(h("div", { class: "small" },
+      running ? `waited ${span(j.waited)} in the queue` : `queued for ${span(j.waited)} so far`));
+    if (!running && j.start) where.append(h("div", { class: "small" }, j.starts_in == null ? "expected to start " + when(j.start)
+      : j.starts_in < 90 ? "expected to start any moment" : `expected to start in ~${span(j.starts_in)} (${when(j.start)})`));
+
+    // GPU: what the job was given and, once read from inside the job, how hard each card works.
+    const gpu = td("GPU", j.gpus ? `${j.gpus} × ${j.gpu_type || "GPU"}` : "–");
+    const chk = j.gpu_check;
+    if (running && j.gpus && !pbs) {
+      if (!chk) gpu.append(h("div", { class: "small" }, "utilisation not read yet"));
+      else if (!chk.cards.length) gpu.append(h("div", { class: "small" }, `could not read utilisation at ${clock(chk.t).slice(0, 5)}`));
+      else gpu.append(...chk.cards.map(k => {
+        const idle = k.util_max != null && k.util_max < 5;
+        const cell = cellMeter("Card utilisation", (k.util_avg || 0) / 100,
+          `${pct(k.util_avg)} busy` + (chk.cards.length > 1 ? ` · card ${k.index}` : "") + (idle ? " · ⚠ idle" : ""),
+          `${bytes(k.mem_used * 1048576)} of ${bytes(k.mem_total * 1048576)}` + (k.temp != null ? ` · ${Math.round(k.temp)}°C` : ""), idle ? "warning" : "");
+        cell.title = `${k.name}: average over 5 s, peak ${pct(k.util_max)}`;
+        return cell;
+      }), h("div", { class: "small" }, `read at ${clock(chk.t).slice(0, 5)}`));
+    }
+
+    let time = "–", cpu = j.cpus ? `${j.cpus} core${j.cpus === 1 ? "" : "s"} requested` : "–", mem = j.mem_req ? bytes(j.mem_req) + " requested" : "–";
+    if (running) {
+      const f = j.limit ? j.elapsed / j.limit : null;
+      time = f == null ? span(j.elapsed) : cellMeter("Time used", f, `${span(j.elapsed)} of ${span(j.limit)}`,
+        (f >= .9 ? "⚠ " : "") + span(j.left) + " left", f >= .9 ? "warning" : "");
+      if (j.cpu_busy != null && j.cpus) cpu = cellMeter("CPU in use", j.cpu_busy / j.cpus, `${j.cpu_busy.toFixed(1)} of ${j.cpus} cores`);
+      else if (j.cpus) cpu = h("div", {}, `${j.cpus} cores`, h("div", { class: "small" }, "measuring…"));
+      if (j.mem_used != null && j.mem_req) {
+        // The scheduler's figure includes file cache, which the kernel gives back under pressure.
+        // When the in-job reading says how much that is, only the rest counts towards a warning.
+        const m = chk && chk.mem && chk.mem.file != null ? chk.mem : null;
+        const cache = m ? Math.min(Math.max(m.file - (m.shmem || 0), 0), j.mem_used) : null;
+        const held = (j.mem_used - (cache || 0)) / j.mem_req;
+        const level = held >= .9 ? (m ? "critical" : "warning") : held >= .8 ? "warning" : "";
+        const notes = [cache && cache > .05 * j.mem_used ? `${bytes(cache)} of it is file cache` : "",
+          held >= .9 ? (m ? "⚠ close to the job's limit" : "⚠ high (may include file cache)") : ""].filter(Boolean);
+        mem = cellMeter("Memory in use", j.mem_used / j.mem_req, `${bytes(j.mem_used)} of ${bytes(j.mem_req)}`, notes.join(" · "), level);
+        if (cache) mem.title = `Program memory ${bytes(j.mem_used - cache)}; file cache ${bytes(cache)} (as read at ${clock(chk.t).slice(0, 5)}), which is freed when the job needs room.`;
+      }
+    }
+    const row = h("tr", {}, jobName(j), td("State", badge(j.state)), where, gpu, td("Time", time), td("CPU in use", cpu), td("Memory in use", mem));
+    return row;
+  }));
+
+  c.doneBox.hidden = !sl.done.length;
+  c.done.replaceChildren(...sl.done.map(j => h("tr", {}, jobName(j), td("Result", badge(j.state)),
+    td("Ran for", span(j.elapsed)), td("Ended", when(j.end)), h("td", { class: "n", "data-label": "Exit code" }, j.exit))));
+
+  // One table for the cluster's cards: how many are taken and, on Slurm, what a new job should
+  // expect in each partition (the scheduler's dry-run estimate over this account's real waits).
+  const w = sl.waits, est = (w && w.items) || {}, hist = (w && w.history) || {};
+  const order = p => { const i = sl.partitions.indexOf(p); return i < 0 ? 99 : i; };
+  const waitCols = [...new Set([...Object.values(est), ...Object.values(hist)].flatMap(x => Object.keys(x)))].sort((a, b) => order(a) - order(b));
+  const freeCols = waitCols.length || pbs || sl.partitions.length > 4 ? [] : sl.partitions;
+  const limitOf = p => { for (const k in est) if (est[k][p] && est[k][p].limit) return est[k][p].limit; return null; };
+  const first = pbs ? (o.pbs_gpu_group ? "Nodes by " + o.pbs_gpu_group : "Cards") : "Card type";
+  const headKey = [sl.kind, first, waitCols, freeCols, waitCols.map(limitOf)].join("|");
+  if (c.gpuHead.dataset.for !== headKey) {
+    c.gpuHead.dataset.for = headKey;
+    c.gpuHead.replaceChildren(h("th", {}, first), h("th", {}, "In use"), h("th", { class: "n" }, "Free"),
+      ...waitCols.map(p => h("th", { class: "n" }, `New job in ${p}`, limitOf(p) ? h("div", { class: "small" }, `up to ${span(limitOf(p))}`) : null)),
+      ...freeCols.map(p => h("th", { class: "n" }, "Free in " + p)));
+  }
+  if (waitCols.length) {
+    setText(c.gpuNote, `New job: Slurm's estimate at ${clock(w.t).slice(0, 5)}, usually pessimistic. Below it, how long your own jobs really waited.`);
+    c.gpuNote.title = `The estimate is Slurm's own dry run (sbatch --test-only; nothing is submitted) for a job asking 1 card, ${w.cpus} CPUs and ${w.mem_gb} GB ` +
+      `for the partition's full time limit. It assumes every running job uses its whole time limit, so real waits are often much shorter. ` +
+      `"Yours" is the typical (median) wait of your jobs over the last ${w.days || 30} days.`;
+  } else {
+    setText(c.gpuNote, `Cards ${who} has handed out to jobs: allocation, not how hard they work.`);
+    c.gpuNote.title = "";
+  }
+  const mine = {};
+  for (const j of sl.jobs) if (j.state === "RUNNING" && j.gpus) mine[j.gpu_type || "gpu"] = (mine[j.gpu_type || "gpu"] || 0) + j.gpus;
+  const short = s => s < 60 ? "under 1m" : span(s);
+  c.gpuTypes.replaceChildren(...(sl.gpu_types.length ? sl.gpu_types.map(g => {
+    const online = g.used + g.free;
+    const use = h("div", { class: "cm" }, h("div", {}, `${g.used} of ${online}`),
+      h("div", { class: "meter", role: "meter", "aria-label": g.type + " cards in use", "aria-valuemin": 0, "aria-valuemax": online,
+        "aria-valuenow": g.used }, h("i", { style: `width:${online ? 100 * g.used / online : 0}%` })),
+      g.offline ? h("div", { class: "small" }, `${g.offline} more offline`) : null);
+    return h("tr", {}, h("td", { class: "job" }, h("b", {}, g.type), mine[g.type] ? h("span", { class: "small" }, `${mine[g.type]} yours`) : null),
+      td("In use", use), h("td", { class: "n free", "data-label": "Free" }, String(g.free)),
+      ...waitCols.map(p => {
+        const x = (est[g.type] || {})[p], y = (hist[g.type] || {})[p], cell = h("td", { class: "n", "data-label": "New job in " + p });
+        if (x) cell.append(x.wait == null ? h("span", { class: "dim", title: x.error || "" }, "–")
+          : h("span", { class: x.wait < 90 ? "free" : "", title: "Earliest start " + when(x.start) }, x.wait < 90 ? "Now" : "~" + span(x.wait)));
+        if (y) cell.append(h("div", { class: "small", title: `Your ${y.n} job${y.n === 1 ? "" : "s"} here in the last ${w.days || 30} days: typical wait ${short(y.median)}, longest ${short(y.max)}` },
+          `yours: ${short(y.median)}`));
+        return cell;
+      }),
+      ...freeCols.map(p => h("td", { class: "n", "data-label": "Free in " + p }, String(g.by_partition[p] || 0))));
+  }) : [h("tr", {}, h("td", { class: "dim", colspan: 3 }, `${who} reports no GPU nodes.`))]));
+}
+
+/* A folded card keeps its title line and a short summary; the server is still monitored. */
+let foldedHosts = new Set();
+try { foldedHosts = new Set(JSON.parse(localStorage.getItem("srvmon.folded") || "[]")); } catch (e) {}
+function setFolded(c, folded, save) {
+  c.folded = folded;
+  c.fold.setAttribute("aria-expanded", String(!folded));
+  if (save) {
+    folded ? foldedHosts.add(c.name) : foldedHosts.delete(c.name);
+    try { localStorage.setItem("srvmon.folded", JSON.stringify([...foldedHosts])); } catch (e) {}
+  }
+  if (c.last) { c.sampleT = null; updateCard(c, ...c.last); }
+  if (!folded && c.details) [c.cpu, c.mem, c.load, c.net, ...[...c.llm.values()].flatMap(b => [b.out, b.per])].forEach(t => t.chart.draw());
+}
+function brief(d) {
+  const sl = d.sched && !d.sched.error ? d.sched : null;
+  const model = (d.llm || []).map(x => x.gen_rate == null ? "" : `generating ${tps(x.gen_rate)}`).filter(Boolean);
+  if (!sl) return [...model, `CPU ${pct(d.cpu)}`, `memory ${pct(d.mem_pct)}`, d.load ? `load ${d.load[0].toFixed(2)}` : ""];
+  const running = sl.jobs.filter(j => j.state === "RUNNING"), waiting = sl.jobs.length - running.length;
+  const utils = running.flatMap(j => j.gpu_check ? j.gpu_check.cards.map(k => k.util_avg) : []).filter(v => v != null);
+  return [sl.user, `${running.length} running`, waiting ? `${waiting} queued` : "",
+    utils.length ? `card${utils.length > 1 ? "s" : ""} at ${utils.map(pct).join(", ")}` : ""];
+}
+
+function updateHost(c, s, d, now) {
+  const o = s.options, interval = o.interval, sl = d.sched;
+  c.slurm.hidden = !sl;
+  if (sl) renderSlurm(c, sl, now, o);
+  // The machine's own stats fold away when the template says so (by default: whenever a scheduler is shown).
+  const foldNode = o.fold_node == null ? !!sl : o.fold_node;
+  c.details.classList.toggle("plain", !foldNode);
+  if (!foldNode) c.details.open = true;
+  else if (!c.nodeFolded) { c.nodeFolded = true; c.details.open = false; }   // folded once; after that the user's choice sticks
+  setText(c.summaryTitle, sl ? "Login node" : "This machine");
+  setText(c.summaryText, [d.hostname, "CPU " + pct(d.cpu), "memory " + pct(d.mem_pct),
+    d.load ? "load " + d.load[0].toFixed(2) : "", d.disks.length ? `fullest disk ${pct(d.disks[0].pct)} (${d.disks[0].mount})` : ""]
+    .filter(Boolean).join(" · "));
+
+  if (c.folded) { setText(c.meta, brief(d).filter(Boolean).join(" · ")); return; }
+  // On a cluster card the title line says whose view this is; the login node's own details sit in its folded section.
+  const about = [d.os || d.kernel, d.uptime != null ? "up " + uptime(d.uptime) : "", d.users != null ? `${d.users} logged in` : ""];
+  setText(c.meta, sl && sl.user ? `${sl.user}@${d.hostname}` : [d.hostname !== c.name ? d.hostname : "", ...about].filter(Boolean).join(" · "));
+  c.summary.title = sl ? about.filter(Boolean).join(" · ") : "";
+
+  if (c.sampleT === d.t) return;      // nothing new since the last refresh
+  c.sampleT = d.t;
+  big(c.cpu.value, d.cpu == null ? "–" : String(Math.round(d.cpu)), d.cpu == null ? "" : "%");
+  c.cpu.sub.textContent = `${d.ncpu} core${d.ncpu === 1 ? "" : "s"}`;
+  big(c.mem.value, d.mem_pct == null ? "–" : String(Math.round(d.mem_pct)), "%");
+  c.mem.sub.textContent = `${bytes(d.mem.used)} of ${bytes(d.mem.total)}` +
+    (d.mem.swap_total ? ` · swap ${bytes(d.mem.swap_used)} of ${bytes(d.mem.swap_total)}` : "");
+  big(c.load.value, d.load ? d.load[0].toFixed(2) : "–");
+  c.load.sub.textContent = d.load ? `on ${d.ncpu} core${d.ncpu === 1 ? "" : "s"} · 5 min ${d.load[1].toFixed(2)} · 15 min ${d.load[2].toFixed(2)}` : "";
+  c.load.sub.title = "Load is the number of processes running or waiting. Around the core count means the machine is fully busy.";
+  c.net.value.replaceChildren(
+    h("span", {}, h("span", { class: "key", style: `background:${S1}` }), h("span", { class: "name" }, "Down"), rate(d.rx)),
+    h("span", {}, h("span", { class: "key", style: `background:${S2}` }), h("span", { class: "name" }, "Up"), rate(d.tx)));
+  c.net.sub.textContent = "All interfaces";
+  for (const t of [c.cpu, c.mem, c.load, c.net]) t.chart.set(s.history, interval);
+  renderLlm(c, d.llm || [], interval);
+
+  c.disks.replaceChildren(...(d.disks.length ? d.disks.map(k =>
+    meterRow(k.mount, k.pct, [`${bytes(k.used)} of ${bytes(k.total)}  `, h("b", {}, pct(k.pct))], `${k.mount}  (${k.device}, ${k.fstype})`, o.disk_warn, o.disk_critical))
+    : [h("div", { class: "none" }, "No filesystems reported")]));
+
+  c.gpuBox.hidden = !d.gpus.length;
+  const showOwners = d.gpus.some(g => g.owners !== undefined);   // every row gets the column, or none does
+  c.gpus.classList.toggle("owned", showOwners);
+  c.gpus.replaceChildren(...d.gpus.map(g => {
+    const memPct = g.mem_total ? 100 * g.mem_used / g.mem_total : null;
+    // Each number says what it is: card number and model, share of time busy, memory held, temperature.
+    const row = meterRow(`GPU ${g.index} · ${g.name.replace(/^NVIDIA /, "")}`, g.util, [
+      `memory ${g.mem_used != null ? bytes(g.mem_used * 1048576) : "–"} of ${g.mem_total != null ? bytes(g.mem_total * 1048576) : "–"}` +
+      (g.temp != null ? ` · ${Math.round(g.temp)}°C  ` : "  "), h("b", {}, pct(g.util) + " busy")],
+      `${g.name}: computing ${pct(g.util)} of the time just now; ${pct(memPct)} of its memory is held by programs` +
+      (g.temp != null ? `; ${Math.round(g.temp)}°C` : ""));
+    row.querySelector(".meter").className = "meter";   // utilisation is not a severity
+    row.querySelector(".flag")?.remove();
+    if (showOwners) {
+      // Whose programs sit on this card. An empty list with memory still held means the owner
+      // cannot be seen from this account (a container, usually), which is not the same as free.
+      // No list at all means the lookup failed just now: say so rather than guess.
+      const held = g.mem_total && g.mem_used / g.mem_total > .03, known = !!g.owners, old = known && g.owners_age > 20;
+      const names = known ? g.owners.map(o => o.user === "?" ? "unknown" : o.user) : [];
+      const text = !known ? "not checked" : names.length ? names.slice(0, 2).join(", ") + (names.length > 2 ? ` +${names.length - 2}` : "") : held ? "unknown" : "free";
+      const detail = !known ? "Could not check who is on this card just now. It is tried again with every refresh."
+        : names.length ? g.owners.map((o, i) => `${names[i]}: ${bytes(o.mem * 1048576)} in ${o.procs} program${o.procs === 1 ? "" : "s"}`).join("\n")
+        : held ? "Memory is held on this card, but no program is visible from this account." : "No program is using this card.";
+      row.insertBefore(h("div", { class: "owner" + (names.length ? "" : " nobody") + (old ? " old" : ""),
+        title: (old ? `As of ${ago(g.owners_age)} ago (the latest check did not answer).\n` : "") + detail }, text), row.children[1]);
+    }
+    return row;
+  }));
+
+  // The monitor's own sampling command is not something running on the server; leave it out.
+  c.procs.replaceChildren(...d.procs.filter(p => !p.name.startsWith("ps -eo pid=,user")).map(p => h("tr", {},
+    h("td", { class: "cmd", title: p.name }, p.name.replace(/^(\S*\/)(?=[^\/\s]+(\s|$))/, "")), h("td", { class: "dim" }, p.user),
+    h("td", { class: "n dim" }, p.pid), h("td", { class: "n" }, p.cpu == null ? "–" : p.cpu.toFixed(1) + "%"),
+    h("td", { class: "n" }, p.mem == null ? "–" : p.mem.toFixed(1) + "%"))));
+}
+
+/* ---------- theme ---------- */
+const themeBtn = $("theme-btn"), systemDark = matchMedia("(prefers-color-scheme: dark)");
+function theme() { return document.documentElement.dataset.theme || (systemDark.matches ? "dark" : "light"); }
+function paintThemeBtn() {
+  const next = theme() === "dark" ? "light" : "dark";
+  themeBtn.dataset.next = next;   // the icon shows what a click switches to
+  themeBtn.title = `Switch to ${next} theme`;
+  themeBtn.setAttribute("aria-label", themeBtn.title);
+}
+themeBtn.addEventListener("click", () => {
+  const next = themeBtn.dataset.next;
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("srvmon.theme", next); } catch (e) {}
+  paintThemeBtn();
+});
+systemDark.addEventListener("change", paintThemeBtn);
+paintThemeBtn();
+
+/* ---------- page ---------- */
+let lastOk = 0, templates = [], showNew = false, navKey = "";
+function goTo(c) {
+  c.root.scrollIntoView({ behavior: "smooth", block: "start" });
+  c.root.classList.add("flash");
+  setTimeout(() => c.root.classList.remove("flash"), 1400);
+}
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || "Request failed");
+  tick();
+}
+/* Template menu. Like the host suggestions it is drawn only when opened or changed,
+   never by the 2 s refresh. picker.value is the selected template's id. */
+const picker = { value: "" };
+const tplBtn = $("tpl-btn"), tplMenu = $("tpl-menu");
+let tplActive = 0;
+const chosen = () => templates.find(t => t.id === picker.value) || null;
+function drawTemplates() {
+  tplMenu.replaceChildren(...templates.map((t, i) => h("li", { role: "option", id: "tpl-" + i, "data-id": t.id,
+    class: i === tplActive ? "active" : "", "aria-selected": String(t.id === picker.value) },
+    h("span", { class: "check", "aria-hidden": "true" }, t.id === picker.value ? "✓" : ""),
+    h("span", {}, h("b", {}, t.label), h("span", { class: "desc" }, t.description)))));
+  tplBtn.setAttribute("aria-activedescendant", "tpl-" + tplActive);
+  if (tplMenu.children[tplActive]) tplMenu.children[tplActive].scrollIntoView({ block: "nearest" });
+}
+function openTemplates() {
+  if (!templates.length) return;
+  tplActive = Math.max(0, templates.findIndex(t => t.id === picker.value));
+  tplMenu.hidden = false;
+  tplBtn.setAttribute("aria-expanded", "true");
+  drawTemplates();
+}
+function closeTemplates() {
+  tplMenu.hidden = true;
+  tplBtn.setAttribute("aria-expanded", "false");
+  tplBtn.removeAttribute("aria-activedescendant");
+}
+function chooseTemplate(id) {
+  picker.value = id;
+  closeTemplates();
+  $("form-error").hidden = true;
+  showTemplate();
+  $("add-input").focus();          // next step is typing the target
+}
+tplBtn.addEventListener("click", () => tplMenu.hidden ? openTemplates() : closeTemplates());
+tplBtn.addEventListener("blur", closeTemplates);
+tplBtn.addEventListener("keydown", e => {
+  const n = templates.length;
+  if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n) {
+    e.preventDefault();
+    if (tplMenu.hidden) return openTemplates();
+    tplActive = (tplActive + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+    drawTemplates();
+  } else if (e.key === "Escape") closeTemplates();
+  else if ((e.key === "Enter" || e.key === " ") && !tplMenu.hidden) { e.preventDefault(); chooseTemplate(templates[tplActive].id); }
+});
+// mousedown, not click: keeps focus on the button so the menu is still there to receive the press
+tplMenu.addEventListener("mousedown", e => {
+  e.preventDefault();
+  const li = e.target.closest("li");
+  if (li) chooseTemplate(li.dataset.id);
+});
+async function addHost(target, template) {
+  const err = $("form-error");
+  err.hidden = true;
+  try { await post("/api/servers", { template: template || picker.value, target }); $("add-input").value = ""; showNew = true; }
+  catch (e) { err.textContent = e.message; err.hidden = false; }
+}
+function showTemplate() {
+  const t = chosen();
+  $("add-input").placeholder = t ? t.target || (t.kind === "http" ? "Web address" : "SSH host or user@host") : "";
+  setText($("tpl-label"), t ? t.label : "No templates");
+  tplBtn.title = t ? t.description : "";
+  try { localStorage.setItem("srvmon.template", picker.value); } catch (e) {}
+  hideMenu();
+}
+
+$("add-form").addEventListener("submit", e => {
+  e.preventDefault();
+  const v = $("add-input").value.trim();
+  if (v) return addHost(v);
+  // Nothing typed: the button should still do something visible. Focusing the
+  // field opens the SSH-config suggestions; with none to offer, say what to type.
+  $("add-input").focus();
+  if ($("suggest").hidden) {
+    const t = chosen();
+    $("form-error").textContent = t && t.kind === "http" ? "Type the site's address first, for example https://example.com."
+      : "Type an SSH host first, the same way you would after “ssh”.";
+    $("form-error").hidden = false;
+  }
+});
+
+
+/* Suggestion menu. It is only redrawn when the host list or the typed text
+   changes, never by the 2 s data refresh, so it stays open while in use. */
+const input = $("add-input"), menu = $("suggest");
+let freeHosts = [], active = -1;
+function matches() {
+  const t = chosen();
+  if (!t || t.kind !== "ssh") return [];     // SSH-config suggestions only make sense for SSH templates
+  const q = input.value.trim().toLowerCase();
+  return freeHosts.filter(a => a.toLowerCase().includes(q));
+}
+function hideMenu() {
+  menu.hidden = true; active = -1;
+  input.setAttribute("aria-expanded", "false");
+  input.removeAttribute("aria-activedescendant");
+}
+function showMenu() {
+  const list = matches();
+  if (!list.length) return hideMenu();
+  active = Math.min(active, list.length - 1);
+  menu.replaceChildren(...list.map((a, i) => h("li", { role: "option", id: "opt-" + i,
+    "aria-selected": i === active ? "true" : "false", "data-host": a }, a)));
+  menu.hidden = false;
+  input.setAttribute("aria-expanded", "true");
+  if (active >= 0) {
+    input.setAttribute("aria-activedescendant", "opt-" + active);
+    menu.children[active].scrollIntoView({ block: "nearest" });
+  } else input.removeAttribute("aria-activedescendant");
+}
+function pick(host) { hideMenu(); input.value = ""; addHost(host); }
+input.addEventListener("focus", showMenu);
+input.addEventListener("click", showMenu);
+input.addEventListener("blur", hideMenu);
+input.addEventListener("input", () => { $("form-error").hidden = true; active = -1; showMenu(); });
+input.addEventListener("keydown", e => {
+  const n = matches().length;
+  if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n) {
+    e.preventDefault();
+    active = e.key === "ArrowDown" ? (active + 1) % n : (active <= 0 ? n - 1 : active - 1);
+    showMenu();
+  } else if (e.key === "Escape") hideMenu();
+  else if (e.key === "Enter" && !menu.hidden && active >= 0) { e.preventDefault(); pick(matches()[active]); }
+});
+// mousedown, not click: keeps focus in the field so the menu is still there to receive the press
+menu.addEventListener("mousedown", e => {
+  e.preventDefault();
+  const li = e.target.closest("li");
+  if (li) pick(li.dataset.host);
+});
+
+function render(state) {
+  const usable = state.templates.filter(t => !t.error);
+  if (JSON.stringify(usable) !== JSON.stringify(templates)) {
+    let want = picker.value;
+    if (!want) try { want = localStorage.getItem("srvmon.template"); } catch (e) {}
+    templates = usable;
+    picker.value = usable.some(t => t.id === want) ? want : usable.length ? usable[0].id : "";
+    showTemplate();
+    if (!tplMenu.hidden) openTemplates();
+  }
+  const broken = state.templates.filter(t => t.error).map(t => t.error);
+  $("tpl-errors").hidden = !broken.length;
+  setText($("tpl-errors"), broken.join("  "));
+
+  const monitored = new Set(state.servers.map(s => s.name));
+  const targets = new Set(state.servers.filter(s => s.kind === "ssh").map(s => s.target));
+  const free = state.available.filter(a => !targets.has(a));
+  if (free.join(",") !== freeHosts.join(",")) { freeHosts = free; if (!menu.hidden) showMenu(); }
+
+  $("empty").hidden = monitored.size > 0;
+  if (!monitored.size) {
+    $("empty-text").textContent = free.length
+      ? "Nothing is monitored yet. Choose a template above and type what to watch, or pick a host from your SSH config (it is added with the template selected above):"
+      : "Nothing is monitored yet. Choose a template above and type what to watch.";
+    if ($("chips").dataset.for !== free.join(",")) {
+      $("chips").dataset.for = free.join(",");
+      $("chips").replaceChildren(...free.map(a => h("button", { type: "button",
+        onclick: () => addHost(a, chosen() && chosen().kind === "ssh" ? picker.value : "ssh") }, a)));
+    }
+  }
+  for (const [name, c] of cards) if (!monitored.has(name) || c.kind !== state.servers.find(s => s.name === name).kind) { c.root.remove(); cards.delete(name); }
+  for (const s of state.servers) {
+    let c = cards.get(s.name);
+    if (!c) {
+      c = (s.kind === "http" ? buildWeb : s.kind === "broken" ? buildBroken : buildCard)(s.name);
+      c.kind = s.kind;
+      cards.set(s.name, c);
+      $("cards").append(c.root);
+      if (showNew) { showNew = false; setTimeout(() => goTo(c), 50); }   // just added: bring it into view
+    }
+    updateCard(c, s, state.now);
+  }
+  // Jump strip and tab title: both say at a glance whether anything is down.
+  const key = state.servers.map(s => s.name + ":" + s.status).join("|");
+  if (key !== navKey) {
+    navKey = key;
+    $("nav").hidden = state.servers.length < 2;
+    $("nav").replaceChildren(...state.servers.map(s => h("button", { type: "button", class: s.status,
+      title: s.status === "down" ? (s.error || "Not reachable") : "Jump to " + s.name, onclick: () => goTo(cards.get(s.name)) },
+      h("span", { class: "dot" }), s.name)));
+    const down = state.servers.filter(s => s.status === "down").length;
+    document.title = (down ? `(${down} down) ` : "") + "Server Monitor";
+  }
+}
+
+async function tick() {
+  try {
+    const r = await fetch("/api/state");
+    if (!r.ok) throw new Error();
+    render(await r.json());
+    lastOk = Date.now();
+    $("offline").hidden = true;
+  } catch (e) {
+    if (Date.now() - lastOk > 5000) $("offline").hidden = false;
+  }
+}
+tick();
+setInterval(tick, 2000);
+</script>
+</body>
+</html>
