@@ -18,7 +18,7 @@ Everything you monitor is built from a template. A template is a JSON file in `t
 
 | Template | For | Shows |
 |---|---|---|
-| `ssh` | One Linux machine you log in to directly | CPU, memory, load, network, disks, its GPUs and whose programs are on each card, the busiest processes, and tokens per second of your own vLLM servers |
+| `ssh` | One Linux machine you log in to directly | CPU, memory, load, network, disks, its GPUs and whose programs are on each card, the busiest processes, and for each of your own vLLM servers its tokens per second and the card it runs on |
 | `slurm` | The login node of a Slurm cluster | Your jobs (with how long they queued), recently finished jobs, the expected wait for a new job, and free cards by type across the cluster; reads your cards' real utilisation inside your jobs once an hour; the login node's own stats are folded away |
 | `pbs` | The login node of a PBS Professional / OpenPBS cluster | Your jobs (`qstat`), recently finished jobs, and free GPUs across the cluster (`pbsnodes`); the login node's own stats are folded away |
 | `website` | A static site such as a blog | Whether it is up, response time, days left on the TLS certificate, and the date of the newest post in its RSS/Atom feed |
@@ -43,6 +43,8 @@ Everything you monitor is built from a template. A template is a JSON file in `t
 - `name`: the card's title; it must be unique. The same machine can be added twice under different names and templates.
 - `target`: for SSH templates, whatever you would type after `ssh`; for the website template, the address.
 - `options`: optional. List only what you want to override; the rest comes from the template.
+
+**Picked the wrong template?** When a machine added with the `ssh` template turns out to run Slurm or PBS, its card shows a hint with a button that switches it to the matching template, keeping its name, target and options. Dismiss hides the hint for that card in this browser.
 
 Options are resolved in this order: the server's own `options` in `config.json`, then the template's `options`, then the built-in defaults.
 
@@ -98,11 +100,13 @@ Copy an existing file under a new name, for example `templates/slurm.json` to `t
 
 ## What each part needs, and its limits
 
-- **Tokens per second of model servers (vLLM):** SSH templates find the vLLM servers your account runs on the machine (processes like `vllm serve … --port N`) and read each one's counters at `localhost:N/metrics` on every refresh. No request is sent to the model. The card shows the generation speed of all requests together, the speed of a single request, requests running and waiting, how full the KV cache is, and the prefix-cache hit rate. Only your own account's servers are seen, and a server running inside a cluster's compute node cannot be seen from the login node.
+- **Tokens per second of model servers (vLLM):** SSH templates find the vLLM servers your account runs on the machine (processes like `vllm serve … --port N`) and read each one's counters at `localhost:N/metrics` on every refresh. No request is sent to the model. The card shows the generation speed of all requests together, the speed of a single request, requests running and waiting, how full the KV cache is, and the prefix-cache hit rate. Only your own account's servers are seen (at most four per machine), and a server running inside a cluster's compute node cannot be seen from the login node.
 
-- **Fallback route (jump host):** give a server `"options": {"fallback_target": "alias"}` in `config.json`. When the direct route does not answer, the monitor uses that alias instead and the card's title line shows `via alias`. It checks the direct route every 5 minutes and switches back when it works. If the jump host wants a password as well as a key, the monitor does not type it and does not keep trying: the card asks you to run `ssh -fN alias` once in a terminal, and the monitor then reuses that connection. This needs `ControlMaster`, `ControlPath` and `ControlPersist` set for the alias in `~/.ssh/config`.
+- **Which card a model server is on:** the server's heading names its card or cards (`GPU 3`) with that card's load and memory, and the card's row in the GPU list names the server's port. This comes from the programs `nvidia-smi` lists on each card, traced back to the server that started them, so it shows the cards really in use rather than the ones the server was allowed to see. Where the programs on a card cannot be seen, as in some containers, no card is named.
 
-- **All SSH templates:** Linux only. Logins use keys; the monitor never shows a password or 2FA prompt. For a machine that needs one, open a shared connection (`ControlMaster`) from a terminal first and the monitor reuses it. When a host cannot be reached, retries are spaced further and further apart, up to 5 minutes.
+- **Fallback route (jump host):** give a server `"options": {"fallback_target": "alias"}` in `config.json`. When the direct route does not answer, the monitor uses that alias instead and the card's title line shows `via alias`. It checks the direct route every 5 minutes and switches back when it works. If the jump host wants a password as well as a key, the monitor does not type it, tries once and then stops trying: the card asks you to run `ssh -fN alias` once in a terminal, and the monitor then reuses that connection. This needs `ControlMaster`, `ControlPath` and `ControlPersist` set for the alias in `~/.ssh/config`.
+
+- **All SSH templates:** Linux only. Logins use keys; the monitor never shows a password or 2FA prompt, also when it was started from a terminal and the route goes through a `ProxyJump`. For a machine that needs one, open a shared connection (`ControlMaster`) from a terminal first and the monitor reuses it. When a host cannot be reached, retries are spaced further and further apart, up to 5 minutes.
 - **slurm, expected wait:** two numbers, side by side.
   - **Slurm's estimate:** `sbatch --test-only` asks the scheduler when such a job would start if submitted now, once per partition and card type. Nothing is submitted, though each question uses up a job number. It assumes every running job uses its whole time limit, so it is often far more pessimistic than what happens; on the other hand it ignores the people queued ahead of you, so it can also be optimistic. Treat it as a rough guide.
   - **Your own record:** from Slurm's accounting, how long your jobs of the last 30 days really waited from submission to start (median, longest, number of jobs). Only your own jobs are visible.
