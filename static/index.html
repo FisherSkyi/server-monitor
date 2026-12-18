@@ -110,6 +110,7 @@
   .alert { margin: 14px 0 0; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
   .alert .msg { flex: 1 1 320px; overflow-wrap: anywhere; }
   .alert .when { color: var(--text-2); font-size: 13px; }
+  .alert.tip-off { border-left-color: var(--series-1); }
   code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
 
   .empty { background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
@@ -603,34 +604,52 @@ function buildCard(host) {
       h("div", {}, h("h3", {}, "Top processes"),
         h("table", { class: "proct" }, h("thead", {}, h("tr", {}, h("th", {}, "Command"), h("th", {}, "User"),
           h("th", { class: "n" }, "PID"), h("th", { class: "n" }, "CPU"), h("th", { class: "n" }, "Mem"))), c.procs))));
+  // Shown when the machine has a scheduler this card's template does not use (a login node added as a plain server).
+  c.hintMsg = h("span", { class: "msg" });
+  c.hintGo = h("button", { type: "button", onclick: () => {
+    if (!c.suggest) return;
+    c.hintGo.disabled = true;
+    post(api(host, "template"), { template: c.suggest.template }).catch(e => { c.hintGo.disabled = false; setText(c.hintMsg, e.message); });
+  } });
+  c.hint = h("div", { class: "alert tip-off", hidden: true }, c.hintMsg, c.hintGo,
+    h("button", { type: "button", class: "quiet", title: "Keep this card as it is and stop offering",
+      onclick: () => { quietHints.add(host); try { localStorage.setItem("srvmon.nohint", JSON.stringify([...quietHints])); } catch (e) {} c.hint.hidden = true; } }, "Dismiss"));
   c.llmBox = h("div", { hidden: true });
   c.llm = new Map();     // port -> the tiles of that model server
-  return shell(c, h("div", {}, c.slurm, c.llmBox, c.details), updateHost);
+  return shell(c, h("div", {}, c.hint, c.slurm, c.llmBox, c.details), updateHost);
 }
 
 /* ---------- model servers (vLLM): tokens per second ---------- */
 const tps = n => n == null ? "–" : (n >= 100 ? String(Math.round(n)) : n.toFixed(1)) + " tok/s";
 const compact = n => n == null ? "–" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? Math.round(n / 1e3) + "K" : n >= 1e3 ? (n / 1e3).toFixed(1) + "K" : String(Math.round(n));
-function renderLlm(c, servers, interval) {
+function renderLlm(c, servers, interval, gpus) {
   c.llmBox.hidden = !servers.length;
   const live = new Set();
   for (const sv of servers) {
     live.add(sv.port);
     let b = c.llm.get(sv.port);
     if (!b) {
-      b = { note: h("span", { class: "note" }) };
+      b = { note: h("span", { class: "note" }), card: h("span", { class: "tag via", hidden: true }), cardNote: h("span", { class: "note" }) };
       b.out = tile("Output, all requests", makeChart("Tokens generated per second, all requests together",
         [{ key: "gen", label: "Output", color: S1 }], { floor: 10, fmt: tps }));
       b.per = tile("Speed of one request", makeChart("Tokens per second of a single request",
         [{ key: "per", label: "One request", color: S1 }], { floor: 10, fmt: tps }));
       b.req = tile("Requests");
       b.cache = tile("KV cache");
-      b.root = h("div", {}, h("div", { class: "sec-head" }, h("h3", {}, "Model server"), b.note),
+      b.root = h("div", {}, h("div", { class: "sec-head" }, h("h3", {}, "Model server"), b.note, b.card, b.cardNote),
         h("div", { class: "tiles" }, b.out.root, b.per.root, b.req.root, b.cache.root));
       c.llm.set(sv.port, b);
       c.llmBox.append(b.root);
     }
     setText(b.note, `${sv.model || "vLLM"} on port ${sv.port}`);
+    // Which card these four tiles belong to, with that card's own reading next to it.
+    const cards = (sv.gpus || []).map(i => gpus.find(g => g.index === i)).filter(Boolean);
+    b.card.hidden = !cards.length;
+    setText(b.card, "GPU " + cards.map(g => g.index).join(", "));
+    b.card.title = cards.length ? `This model server runs on ${cards.length > 1 ? "these cards" : "this card"}: ` +
+      cards.map(g => `GPU ${g.index} (${g.name})`).join(", ") : "";
+    setText(b.cardNote, cards.map(g => (cards.length > 1 ? `GPU ${g.index}: ` : "") + `${pct(g.util)} busy, memory ` +
+      `${g.mem_used != null ? bytes(g.mem_used * 1048576) : "–"} of ${g.mem_total != null ? bytes(g.mem_total * 1048576) : "–"}`).join(" · "));
     const num = n => n == null ? "–" : tps(n).split(" ")[0];
     big(b.out.value, num(sv.gen_rate), sv.gen_rate == null ? "" : "tok/s");
     b.out.sub.textContent = `${compact(sv.gen_total)} tokens so far`;
@@ -835,8 +854,19 @@ function brief(d) {
     utils.length ? `card${utils.length > 1 ? "s" : ""} at ${utils.map(pct).join(", ")}` : ""];
 }
 
+let quietHints = new Set();
+try { quietHints = new Set(JSON.parse(localStorage.getItem("srvmon.nohint") || "[]")); } catch (e) {}
+
 function updateHost(c, s, d, now) {
   const o = s.options, interval = o.interval, sl = d.sched;
+  c.suggest = s.suggest && !quietHints.has(c.name) ? s.suggest : null;
+  c.hint.hidden = !c.suggest;
+  if (c.suggest) {
+    const who = c.suggest.scheduler === "pbs" ? "PBS" : "Slurm";
+    setText(c.hintMsg, `This machine runs ${who}, but this card uses a template that only shows the machine itself. ` +
+      `Switch to see your jobs and the cluster's cards.`);
+    setText(c.hintGo, `Switch to "${c.suggest.label}"`);
+  }
   c.slurm.hidden = !sl;
   if (sl) renderSlurm(c, sl, now, o);
   // The machine's own stats fold away when the template says so (by default: whenever a scheduler is shown).
@@ -870,7 +900,7 @@ function updateHost(c, s, d, now) {
     h("span", {}, h("span", { class: "key", style: `background:${S2}` }), h("span", { class: "name" }, "Up"), rate(d.tx)));
   c.net.sub.textContent = "All interfaces";
   for (const t of [c.cpu, c.mem, c.load, c.net]) t.chart.set(s.history, interval);
-  renderLlm(c, d.llm || [], interval);
+  renderLlm(c, d.llm || [], interval, d.gpus || []);
 
   c.disks.replaceChildren(...(d.disks.length ? d.disks.map(k =>
     meterRow(k.mount, k.pct, [`${bytes(k.used)} of ${bytes(k.total)}  `, h("b", {}, pct(k.pct))], `${k.mount}  (${k.device}, ${k.fstype})`, o.disk_warn, o.disk_critical))
@@ -895,12 +925,15 @@ function updateHost(c, s, d, now) {
       // No list at all means the lookup failed just now: say so rather than guess.
       const held = g.mem_total && g.mem_used / g.mem_total > .03, known = !!g.owners, old = known && g.owners_age > 20;
       const names = known ? g.owners.map(o => o.user === "?" ? "unknown" : o.user) : [];
-      const text = !known ? "not checked" : names.length ? names.slice(0, 2).join(", ") + (names.length > 2 ? ` +${names.length - 2}` : "") : held ? "unknown" : "free";
+      const ports = (d.llm || []).filter(x => (x.gpus || []).includes(g.index)).map(x => x.port);
+      const text = (!known ? "not checked" : names.length ? names.slice(0, 2).join(", ") + (names.length > 2 ? ` +${names.length - 2}` : "") : held ? "unknown" : "free") +
+        (ports.length ? ` · port ${ports.join(", ")}` : "");
       const detail = !known ? "Could not check who is on this card just now. It is tried again with every refresh."
         : names.length ? g.owners.map((o, i) => `${names[i]}: ${bytes(o.mem * 1048576)} in ${o.procs} program${o.procs === 1 ? "" : "s"}`).join("\n")
         : held ? "Memory is held on this card, but no program is visible from this account." : "No program is using this card.";
       row.insertBefore(h("div", { class: "owner" + (names.length ? "" : " nobody") + (old ? " old" : ""),
-        title: (old ? `As of ${ago(g.owners_age)} ago (the latest check did not answer).\n` : "") + detail }, text), row.children[1]);
+        title: (old ? `As of ${ago(g.owners_age)} ago (the latest check did not answer).\n` : "") + detail +
+          (ports.length ? `\nYour model server on port ${ports.join(", ")} runs on this card.` : "") }, text), row.children[1]);
     }
     return row;
   }));

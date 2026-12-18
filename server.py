@@ -9,6 +9,7 @@ No third-party dependencies. Run:  python3 server.py      See README.md.
 import argparse
 import http.client
 import json
+import os
 import re
 import socket
 import ssl
@@ -93,10 +94,17 @@ sec gpu; have nvidia-smi && t nvidia-smi --query-gpu=index,name,utilization.gpu,
 # Who is on each card: the programs nvidia-smi lists per card, with the user each one runs as.
 apps=""; apps_rc=1
 if have nvidia-smi; then apps=$(t nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv,noheader,nounits 2>/dev/null); apps_rc=$?; fi
+# For this account's own programs, the programs that started them too (a model server holds its
+# card through a helper it starts), so a card can be matched to the server that uses it.
+self=$(id -un 2>/dev/null)
 sec gpu_apps; printf '%s\n' "$apps" | while IFS=, read -r uuid pid mem; do
   pid=$(printf %s "$pid" | tr -d ' '); [ -n "$pid" ] || continue
   who=$(ps -o user:32= -p "$pid" 2>/dev/null | head -n 1 | tr -d ' ')
-  echo "$uuid,$pid,$mem,${who:-?}"
+  up=""; p=$pid
+  if [ -n "$self" ] && [ "$who" = "$self" ]; then for n in 1 2 3 4; do
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); case "$p" in ''|0|1) break;; esac; up="$up $p"
+  done; fi
+  echo "$uuid,$pid,$mem,${who:-?},$up"
 done
 # Whether that lookup itself worked: a lookup that failed or timed out must not read as "nobody is on the card".
 sec gpu_apps_rc; echo $apps_rc
@@ -104,8 +112,10 @@ sec gpu_apps_rc; echo $apps_rc
 # Model servers: every vLLM server this account runs here, read from its own /metrics page
 # on localhost (the counters only; no request is sent to the model).
 sec llm
-for port in $(ps -u "$(id -un)" -o args= 2>/dev/null | grep -E '[v]llm serve' | grep -oE -- '--port[ =][0-9]+' | grep -oE '[0-9]+' | sort -u | head -n 4); do
+vs=$(ps -u "$(id -un)" -o pid=,args= 2>/dev/null | grep -E '[v]llm serve' | awk '{for(i=2;i<=NF;i++){p="";if($i=="--port")p=$(i+1);else if($i~/^--port=/)p=substr($i,8);if(p~/^[0-9]+$/)print p,$1}}')
+for port in $(printf '%s\n' "$vs" | awk '{print $1}' | sort -u | head -n 4); do
 echo "port $port"
+echo "pids $(printf '%s\n' "$vs" | awk -v p="$port" '$1==p{printf "%s ",$2}')"
 curl -s -m 3 "http://127.0.0.1:$port/metrics" 2>/dev/null | awk '/^vllm:/{n=$1; sub(/\{.*/,"",n); v[n]+=$NF; if(m==""&&match($0,/model_name="[^"]*"/))m=substr($0,RSTART+12,RLENGTH-13)} END{if(m!="")print "model "m; for(k in v)if(k~/^vllm:(generation_tokens_total|prompt_tokens_total|num_requests_running|num_requests_waiting|request_success_total|kv_cache_usage_perc|gpu_cache_usage_perc|prefix_cache_queries_total|prefix_cache_hits_total|inter_token_latency_seconds_sum|inter_token_latency_seconds_count|time_per_output_token_seconds_sum|time_per_output_token_seconds_count|time_to_first_token_seconds_sum|time_to_first_token_seconds_count)$/)printf "%s %.4f\n",k,v[k]}'
 done
 
@@ -114,6 +124,7 @@ if [ "$sched" = auto ]; then
   if have squeue; then sched=slurm; elif have qstat && have pbsnodes; then sched=pbs; else sched=none; fi
 fi
 sec sched; echo "$sched"
+sec sched_found; if have squeue; then echo slurm; elif have qstat && have pbsnodes; then echo pbs; else echo none; fi
 me=$(id -un)
 
 if [ -n "$WANT_SCHED" ] && [ "$sched" = slurm ]; then
@@ -347,8 +358,12 @@ def collect(host, opts, want_sched=False, want_gpu=False, want_wait=False, skip_
     header += "WANT_WAIT=1\n" if want_wait else ""
     limit = 150 if want_gpu or want_wait else 60 if want_sched else 30
     try:
+        # No terminal for ssh to ask on. BatchMode does not reach the extra ssh that a ProxyJump
+        # starts: with a terminal at hand that one stops at a password prompt nobody answers,
+        # over and over. Cut off from the terminal it fails at once with a clear message.
         proc = subprocess.run(cmd, input=header + REMOTE_SCRIPT, capture_output=True,
-                              text=True, errors="replace", timeout=limit)
+                              text=True, errors="replace", timeout=limit, start_new_session=True,
+                              env=dict(os.environ, SSH_ASKPASS_REQUIRE="never"))
     except subprocess.TimeoutExpired:
         raise CollectError("No answer within %d s" % limit)
     except OSError as exc:
@@ -451,39 +466,52 @@ def parse(s):
 
     # Programs on each card, summed per user: {card uuid: {user: [memory in MiB, programs]}}
     on_card = {}
+    card_pids = {}      # card uuid -> the programs on it, with the programs that started them
     for line in s.get("gpu_apps", []):
         f = [x.strip() for x in line.split(",")]
-        if len(f) == 4:
+        if len(f) in (4, 5):
             mine = on_card.setdefault(f[0], {}).setdefault(f[3], [0.0, 0])
             mine[0] += _num(f[2]) or 0
             mine[1] += 1
+            card_pids.setdefault(f[0], set()).update([f[1]] + (f[4].split() if len(f) == 5 else []))
+    apps_ok = _first(s.get("gpu_apps_rc", [])) == "0"
+    card_index = {}     # card uuid -> its number
     gpus = []
     for line in s.get("gpu", []):
         f = [x.strip() for x in line.split(",")]
         if len(f) in (6, 7):
             owners = None                       # None: the lookup did not work this time
-            if len(f) == 7 and _first(s.get("gpu_apps_rc", [])) == "0":
+            if len(f) == 7:
+                card_index[f[6]] = f[0]
+            if len(f) == 7 and apps_ok:
                 owners = [{"user": user, "mem": mem, "procs": n}
                           for user, (mem, n) in sorted(on_card.get(f[6], {}).items(), key=lambda kv: -kv[1][0])]
             gpus.append({"index": f[0], "name": f[1], "util": _num(f[2]), "mem_used": _num(f[3]),
                          "mem_total": _num(f[4]), "temp": _num(f[5]), "owners": owners})
     raw["gpus"] = gpus
 
-    # Model servers: [{"port", "model", "m": {counter name without the vllm: prefix: value}}]
+    # Model servers: [{"port", "model", "gpus", "m": {counter name without the vllm: prefix: value}}]
+    # "gpus" is the numbers of the cards the server's own programs sit on; None when the lookup
+    # of programs per card did not work this time.
     servers, cur = [], None
     for line in s.get("llm", []):
         key, _, value = line.partition(" ")
         if key == "port":
-            cur = {"port": _num(value, int), "model": "", "m": {}}
+            cur = {"port": _num(value, int), "model": "", "gpus": None, "m": {}}
             servers.append(cur)
         elif cur is not None and key == "model":
             cur["model"] = value.strip()
+        elif cur is not None and key == "pids":
+            if apps_ok:
+                own = set(value.split())
+                cur["gpus"] = [card_index[u] for u in card_index if own & card_pids.get(u, set())]
         elif cur is not None and key.startswith("vllm:") and _num(value) is not None:
             cur["m"][key[5:]] = _num(value)
     raw["llm"] = [x for x in servers if x["m"] and x["port"] is not None]
 
     # Scheduler: which one this host runs, and (on the rounds that asked) its answer.
     raw["sched_kind"] = _first(s.get("sched", [])) or "none"
+    raw["sched_found"] = _first(s.get("sched_found", [])) or "none"
     raw["sched_error"] = _first(s.get("sched_error", []))
     raw["sched"] = None
     try:
@@ -969,6 +997,8 @@ class HostMonitor:
                                         "users", "mem", "disks", "procs", "gpus")}
         snapshot.update({"t": now, "cpu": cpu, "mem_pct": mem_pct, "rx": rx_rate, "tx": tx_rate})
         snapshot["llm"] = self._model_servers(raw, now)
+        # A scheduler is installed here but this server's template does not use it.
+        snapshot["sched_unused"] = raw["sched_found"] if raw["sched_kind"] == "none" and raw["sched_found"] != "none" else None
         sched = self._scheduler(raw, now)
         snapshot["sched"] = sched
         with self.lock:
@@ -992,8 +1022,12 @@ class HostMonitor:
             now_vals = {"t": now, "gen": m.get("generation_tokens_total"), "prompt": m.get("prompt_tokens_total"),
                         "itl_sum": m.get(itl + "_sum"), "itl_n": m.get(itl + "_count"),
                         "ttft_sum": m.get("time_to_first_token_seconds_sum"), "ttft_n": m.get("time_to_first_token_seconds_count")}
-            state = self._llm.setdefault(port, {"prev": None, "hist": deque(maxlen=HISTORY_POINTS)})
+            state = self._llm.setdefault(port, {"prev": None, "hist": deque(maxlen=HISTORY_POINTS), "gpus": None})
             prev, state["prev"] = state["prev"], now_vals
+            # A server stays on its cards for as long as it runs: a lookup that failed, or that
+            # came back empty for a moment, does not take the answer away.
+            if srv["gpus"]:
+                state["gpus"] = srv["gpus"]
 
             def gained(key):
                 if not prev or now_vals[key] is None or prev[key] is None:
@@ -1014,7 +1048,7 @@ class HostMonitor:
             state["hist"].append({"t": round(now, 1), "gen": gen_rate, "per": per_request})
             asked, hit = m.get("prefix_cache_queries_total"), m.get("prefix_cache_hits_total")
             kv = m.get("kv_cache_usage_perc", m.get("gpu_cache_usage_perc"))
-            out.append({"port": port, "model": srv["model"], "gen_rate": gen_rate, "prompt_rate": prompt_rate,
+            out.append({"port": port, "model": srv["model"], "gpus": state["gpus"] or [], "gen_rate": gen_rate, "prompt_rate": prompt_rate,
                         "per_request": per_request, "first_token": first_token,
                         "running": m.get("num_requests_running"), "waiting": m.get("num_requests_waiting"),
                         "finished": m.get("request_success_total"),
@@ -1431,6 +1465,22 @@ class Registry:
             self.monitors[entry["name"]] = monitor
             self._save()
 
+    def change_template(self, name, template):
+        """Raises ValueError with a message for the user when the switch cannot be made."""
+        templates = load_templates()
+        with self.lock:
+            entry = self.entries.get(name)
+            if entry is None:
+                raise ValueError("\"%s\" is not being monitored." % name)
+            new = templates.get(template)
+            if new is not None and not new["error"] and new["kind"] != getattr(self.monitors[name], "kind", None):
+                raise ValueError("That template is for a different kind of target.")
+            changed = dict(entry, template=template)
+            monitor = build_monitor(changed, templates, self.overrides)   # validates before anything is touched
+            self.monitors[name].stop()
+            self.entries[name], self.monitors[name] = changed, monitor      # same keys: the order is kept
+            self._save()
+
     def remove(self, name):
         with self.lock:
             monitor = self.monitors.pop(name, None)
@@ -1448,10 +1498,18 @@ class Registry:
         with self.lock:
             monitors = list(self.monitors.values())
         templates = sorted(load_templates().values(), key=lambda t: (t["order"], t["id"]))
+        states = [m.state() for m in monitors]
+        for st in states:
+            # Offer the template made for the scheduler this machine turned out to have.
+            found = (st.get("latest") or {}).get("sched_unused")
+            fits = [t for t in templates if found and not t["error"] and t["kind"] == "ssh"
+                    and t["options"].get("scheduler") == found]
+            fits.sort(key=lambda t: t["id"] != found)
+            st["suggest"] = {"template": fits[0]["id"], "label": fits[0]["label"], "scheduler": found} if fits else None
         return {"now": time.time(), "available": ssh_config_hosts(),
                 "templates": [{k: t[k] for k in ("id", "label", "description", "kind", "target", "error")}
                               for t in templates],
-                "servers": [m.state() for m in monitors]}
+                "servers": states}
 
 
 def ssh_config_hosts():
@@ -1520,6 +1578,17 @@ class Handler(BaseHTTPRequestHandler):
                 length = min(int(self.headers.get("Content-Length", 0)), 4096)
                 body = json.loads(self.rfile.read(length) or b"{}")
                 self.registry.add(str(body.get("template", "")), body.get("target"), body.get("name"))
+            except (ValueError, AttributeError) as exc:
+                self._send(400, {"error": str(exc) if isinstance(exc, ValueError) and str(exc) else "Bad request."})
+                return
+            self._send(200, {"ok": True})
+            return
+        match = re.match(r"^/api/servers/([^/]+)/template$", path)
+        if match:
+            try:
+                length = min(int(self.headers.get("Content-Length", 0)), 4096)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                self.registry.change_template(unquote(match.group(1)), str(body.get("template", "")))
             except (ValueError, AttributeError) as exc:
                 self._send(400, {"error": str(exc) if isinstance(exc, ValueError) and str(exc) else "Bad request."})
                 return
