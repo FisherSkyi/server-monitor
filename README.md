@@ -10,7 +10,9 @@ A monitoring dashboard that runs on your own computer: it reads Linux servers an
 python3 server.py
 ```
 
-Then open http://127.0.0.1:8765. The dashboard listens on this computer only; other machines cannot reach it, unless you let the [iOS app](#ios-app) in.
+Then open http://127.0.0.1:8765. The dashboard listens on this computer only; other machines cannot reach it.
+
+**On your phone:** `ios/` holds an [iOS app](#ios-app) that shows the same servers on an iPhone or iPad. Start the monitor with `--listen` to let it in.
 
 ## Templates
 
