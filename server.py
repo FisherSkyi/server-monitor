@@ -7,14 +7,17 @@ keys and agent all apply); websites are checked over HTTP from this machine.
 No third-party dependencies. Run:  python3 server.py      See README.md.
 """
 import argparse
+import hmac
 import http.client
 import json
 import os
 import re
+import secrets
 import socket
 import ssl
 import statistics
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -1615,6 +1618,62 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
 
+# ------------------------------------------------------------ iOS app ------
+
+class AppHandler(Handler):
+    """The port the iOS app talks to (--listen). Every request must carry the access token,
+    whoever sends it: this port may sit behind a forwarder, where the peer address says
+    nothing. The app may read the state and ask for a retry or a card reading. Adding,
+    removing and switching templates stay on the dashboard, which this port does not serve."""
+    token = ""
+
+    def _local_only(self, writing=False):
+        given = self.headers.get("Authorization", "")
+        if not given.startswith("Bearer "):
+            self._send(401, {"error": "This needs the access token."})
+            return False
+        if not self.token or not hmac.compare_digest(given[7:].strip().encode(), self.token.encode()):
+            self._send(401, {"error": "Wrong access token."})
+            return False
+        path = urlparse(self.path).path
+        if not ((self.command == "GET" and path == "/api/state") or
+                (self.command == "POST" and re.match(r"^/api/servers/[^/]+/(retry|check-gpus)$", path))):
+            self._send(403, {"error": "Not available to the app. Do this on the dashboard."})
+            return False
+        return True
+
+
+class AppServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+
+def load_token(path):
+    """The app's access token: made once, kept in a file only this user can read."""
+    try:
+        token = path.read_text().strip()
+    except OSError:
+        token = ""
+    if len(token) < 24:
+        token = secrets.token_urlsafe(24)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            f.write(token + "\n")
+        os.chmod(path, 0o600)
+    return token
+
+
+def reachable_address(listen):
+    """The address to type into the app. For "every interface" that is this machine's
+    address on the default route, found without sending anything."""
+    if listen not in ("0.0.0.0", "::"):
+        return listen
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            return probe.getsockname()[0]
+    except OSError:
+        return socket.gethostname()
+
+
 def main():
     global SSH_BIN
     ap = argparse.ArgumentParser(description="Monitor servers over SSH and websites over HTTP.")
@@ -1625,6 +1684,12 @@ def main():
     ap.add_argument("--interval", type=float, default=None, help="override every template's interval (seconds)")
     ap.add_argument("--config", type=Path, default=ROOT / "config.json", help="where the server list is saved")
     ap.add_argument("--ssh", default="ssh", help="ssh executable to use")
+    ap.add_argument("--listen", metavar="ADDRESS", default=None,
+                    help="also serve the iOS app on this address, e.g. this machine's Tailscale address, "
+                         "or 0.0.0.0 for every network it is on. The app has to send an access token")
+    ap.add_argument("--app-port", type=int, default=None, help="port for the iOS app (default: --port plus 1)")
+    ap.add_argument("--token-file", type=Path, default=ROOT / "remote-token",
+                    help="where the app's access token is kept")
     args = ap.parse_args()
     SSH_BIN = args.ssh
 
@@ -1640,9 +1705,28 @@ def main():
 
     Handler.registry = registry
     Handler.allowed_hosts = ("127.0.0.1:%d" % args.port, "localhost:%d" % args.port)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    except OSError as exc:
+        sys.exit("Cannot start on port %d: %s.\nIs the monitor already running? Stop that one first "
+                 "(Ctrl+C where it runs), or start this one on another port with --port." % (args.port, exc))
     server.daemon_threads = True
     print("Server Monitor running at http://127.0.0.1:%d  (Ctrl+C to stop)" % args.port, flush=True)
+    if args.listen:
+        app_port = args.app_port or args.port + 1
+        AppHandler.token = load_token(args.token_file)
+        if ":" in args.listen:
+            AppServer.address_family = socket.AF_INET6
+        try:
+            app_server = AppServer((args.listen, app_port), AppHandler)
+        except OSError as exc:
+            sys.exit("Cannot serve the iOS app on %s port %d: %s" % (args.listen, app_port, exc))
+        threading.Thread(target=app_server.serve_forever, daemon=True, name="app").start()
+        where = reachable_address(args.listen)
+        print("Serving the iOS app. Enter in the app:\n"
+              "  Address  http://%s:%d\n"
+              "  Token    %s   (kept in %s)" % ("[%s]" % where if ":" in where else where, app_port,
+                                                AppHandler.token, args.token_file), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

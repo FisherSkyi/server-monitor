@@ -10,7 +10,7 @@ A monitoring dashboard that runs on your own computer: it reads Linux servers an
 python3 server.py
 ```
 
-Then open http://127.0.0.1:8765. The dashboard listens on this computer only; other machines cannot reach it.
+Then open http://127.0.0.1:8765. The dashboard listens on this computer only; other machines cannot reach it, unless you let the [iOS app](#ios-app) in.
 
 ## Templates
 
@@ -115,12 +115,34 @@ Copy an existing file under a new name, for example `templates/slurm.json` to `t
 - **pbs:** needs `qstat -f -F json` (PBS Professional 14 or later, OpenPBS). Torque is not supported. There is no in-job card reading, so real card utilisation is not shown. **This template has only been tested against simulated data, not a real PBS cluster.**
 - **website:** requests come from this computer, so availability and speed are as seen from where you are. Availability counts from when the monitor started and resets on restart.
 
+## iOS app
+
+`ios/` holds a SwiftUI app that shows the same servers on an iPhone or iPad. The Mac keeps doing the work (SSH, the website checks); the app reads the monitor's state every 5 seconds while it is open.
+
+1. Start the monitor so that the phone can reach it:
+
+   ```bash
+   python3 server.py --listen 100.x.y.z     # this Mac's Tailscale address (see the Tailscale menu)
+   ```
+
+   It prints the address and an access token. The app gets a port of its own, 8766 (one above the dashboard's; `--app-port` changes it), and every request on it must carry the token. `--listen 0.0.0.0` serves the app on every network the Mac is on instead, for a phone on the same Wi-Fi.
+2. Open `ios/ServerMonitor.xcodeproj` in Xcode, pick your team under Signing & Capabilities, and run it on your phone (iOS 17 or later). To keep your team out of version control, put `DEVELOPMENT_TEAM = …` in `ios/Local.xcconfig` instead, which git ignores.
+3. In the app, enter the address and the token.
+
+The app can look, retry a server that is down, and ask a Slurm cluster to read your jobs' cards now. Adding and removing servers and switching templates stay on the dashboard, which keeps its own port and still answers only on the Mac itself. Without `--listen` there is no app port: the monitor is reachable from this computer only.
+
+- **Plain HTTP:** the monitor does not encrypt, so on a shared Wi-Fi someone who can watch the network could read the token and your servers' numbers. Over Tailscale the connection is encrypted by Tailscale; prefer that address.
+- **The token** is made on the first start with `--listen` and kept in `remote-token` next to `server.py`, outside version control. Delete the file and restart to get a new one. On the phone it is stored in the keychain.
+- **Only while open:** there are no notifications and no widget; iOS does not let the app keep asking in the background.
+- **Free Apple ID:** an app installed with a free account stops opening after 7 days until you run it from Xcode again.
+
 ## Command line
 
 ```bash
 python3 server.py --port 9000              # another port
 python3 server.py --interval 30            # one 30-second interval for every template
 python3 server.py slurm=mycluster website=https://example.com   # also add these at start
+python3 server.py --listen 100.x.y.z       # also serve the iOS app at this address (port 8766, with a token)
 ```
 
 Trends and availability are kept in memory only and start again after a restart. The list of servers is saved in `config.json`.

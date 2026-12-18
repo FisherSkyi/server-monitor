@@ -10,7 +10,7 @@
 python3 server.py
 ```
 
-然后打开 http://127.0.0.1:8765 。面板只监听本机，别的机器访问不到。
+然后打开 http://127.0.0.1:8765 。面板只监听本机，别的机器访问不到，除非你为 [iOS App](#ios-app) 打开访问。
 
 ## 模版
 
@@ -115,12 +115,34 @@ python3 server.py
 - **pbs**：需要 `qstat -f -F json`（PBS Professional 14 及以上、OpenPBS）；Torque 不支持。没有"作业内读卡"，卡的真实利用率看不到。**这个模版只在模拟数据上测过，还没连过真实的 PBS 集群。**
 - **website**：请求从这台电脑发出，测的是从你这里看到的可用性和速度。可用率从监控启动时算起，重启会清零。
 
+## iOS App
+
+`ios/` 里是一个 SwiftUI App，在 iPhone 或 iPad 上显示同样的服务器。采集（SSH、网站检查）仍由 Mac 完成；App 打开时每 5 秒读一次监控的状态。
+
+1. 启动监控，让手机能连上：
+
+   ```bash
+   python3 server.py --listen 100.x.y.z     # 这台 Mac 的 Tailscale 地址（在 Tailscale 菜单里看）
+   ```
+
+   它会打印地址和一个访问令牌。App 用单独的端口 8766（面板端口加一，可用 `--app-port` 改），这个端口上的每个请求都必须带令牌。`--listen 0.0.0.0` 则在 Mac 所在的所有网络上为 App 提供服务，手机在同一个 Wi-Fi 时用。
+2. 用 Xcode 打开 `ios/ServerMonitor.xcodeproj`，在 Signing & Capabilities 里选你的 Team，运行到手机上（iOS 17 及以上）。不想让 Team 进版本库的话，改为在 `ios/Local.xcconfig` 里写 `DEVELOPMENT_TEAM = …`，这个文件 git 会忽略。
+3. 在 App 里填入地址和令牌。
+
+App 能做的事：查看、对掉线的服务器点重试、让 Slurm 集群立刻读一次你作业的卡。添加、删除服务器和切换模版仍然只能在网页面板上做，面板保留自己的端口，依旧只在 Mac 本机可访问。不加 `--listen` 时没有 App 端口：只有本机能访问。
+
+- **明文 HTTP**：监控本身不加密，在共用的 Wi-Fi 上，能抓包的人可以看到令牌和你服务器的数据。走 Tailscale 时连接由 Tailscale 加密，优先用它的地址。
+- **令牌**在第一次带 `--listen` 启动时生成，存在 `server.py` 旁边的 `remote-token` 里，不进版本库。删掉这个文件再重启就换一个新的。手机上令牌存在钥匙串里。
+- **只在打开时刷新**：没有通知，也没有小组件；iOS 不允许 App 在后台持续轮询。
+- **免费 Apple ID**：用免费账号装的 App 7 天后会打不开，需要从 Xcode 再运行一次。
+
 ## 命令行
 
 ```bash
 python3 server.py --port 9000              # 换端口
 python3 server.py --interval 30            # 所有模版统一用 30 秒间隔
 python3 server.py slurm=mycluster website=https://example.com   # 启动时顺便添加
+python3 server.py --listen 100.x.y.z       # 同时在这个地址为 iOS App 提供服务（端口 8766，需令牌）
 ```
 
 趋势图和可用率都只存在内存里，重启后重新开始；服务器列表存在 `config.json`。

@@ -1,0 +1,7 @@
+// Build settings shared by everyone. Who signs the app differs per person, so that goes
+// in Local.xcconfig next to this file, which git ignores:
+//
+//     DEVELOPMENT_TEAM = ABCDE12345
+//
+// Without that file, pick your team under Signing & Capabilities in Xcode instead.
+#include? "Local.xcconfig"

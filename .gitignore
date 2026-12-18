@@ -6,3 +6,11 @@ config.json
 __pycache__/
 *.pyc
 .DS_Store
+
+# The iOS app's access token (made by --listen / --remote).
+remote-token
+
+# Xcode's per-user files, and who signs the app on this Mac
+ios/**/xcuserdata/
+ios/Local.xcconfig
+ios/build/
